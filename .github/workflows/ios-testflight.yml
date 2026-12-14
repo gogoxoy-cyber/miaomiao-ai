@@ -1,0 +1,165 @@
+name: Build & Upload MiaomiaoAI to TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "App Bundle ID（留空则使用仓库变量 IOS_BUNDLE_ID 或默认 com.miaomiao.ai）"
+        required: false
+        default: ""
+  push:
+    branches:
+      - main
+    paths:
+      - "ios/**"
+      - "src/**"
+      - ".github/workflows/ios-testflight.yml"
+
+jobs:
+  testflight:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node & Build WebDist
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: |
+          npm ci
+          npm run build
+          rm -rf ios/WebDist
+          cp -R dist ios/WebDist
+
+      - name: Select latest Xcode and install XcodeGen
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Using Xcode: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          brew install xcodegen
+
+      - name: Apply custom Bundle ID and Team ID and generate Xcodeproj
+        env:
+          INPUT_BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
+          VAR_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          BUNDLE_ID="${INPUT_BUNDLE_ID:-$VAR_BUNDLE_ID}"
+          ARGS=(--team-id "$TEAM_ID")
+          if [ -n "$BUNDLE_ID" ]; then
+            ARGS+=(--bundle-id "$BUNDLE_ID")
+          fi
+          python3 scripts/set_ios_identity.py "${ARGS[@]}"
+          cd ios
+          xcodegen generate
+
+      - name: Prepare App Store Connect API Key
+        env:
+          ASC_KEY_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          printf "%s" "$ASC_KEY_BASE64" | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          chmod 600 "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+
+      - name: Prune stale CI Development certificates
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          REAL_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, subprocess, time, urllib.request
+
+          key_id = os.environ["ASC_KEY_ID"]
+          issuer_id = os.environ["REAL_ISSUER_ID"]
+          key_path = os.path.expanduser(f"~/.appstoreconnect/private_keys/AuthKey_{key_id}.p8")
+
+          def b64u(data: bytes) -> str:
+              return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+          now = int(time.time())
+          header = b64u(json.dumps({"alg": "ES256", "kid": key_id, "typ": "JWT"}).encode())
+          payload = b64u(json.dumps({"iss": issuer_id, "iat": now, "exp": now + 300, "aud": "appstoreconnect-v1"}).encode())
+          signing_input = f"{header}.{payload}".encode("ascii")
+
+          der = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", key_path], input=signing_input)
+          assert der[0] == 0x30
+          idx = 2 if der[1] < 0x80 else 2 + (der[1] & 0x7F)
+          assert der[idx] == 0x02
+          r_len = der[idx + 1]
+          r = der[idx + 2 : idx + 2 + r_len][-32:].rjust(32, b"\x00")
+          idx = idx + 2 + r_len
+          assert der[idx] == 0x02
+          s_len = der[idx + 1]
+          s = der[idx + 2 : idx + 2 + s_len][-32:].rjust(32, b"\x00")
+          jwt_tok = f"{header}.{payload}.{b64u(r + s)}"
+
+          def asc(path, method="GET"):
+              req = urllib.request.Request(
+                  f"https://api.appstoreconnect.apple.com{path}",
+                  headers={"Authorization": f"Bearer {jwt_tok}"},
+                  method=method,
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  raw = resp.read()
+                  return json.loads(raw) if raw else {}
+
+          certs = asc("/v1/certificates?filter[certificateType]=DEVELOPMENT,IOS_DEVELOPMENT&limit=50").get("data", [])
+          ci_dev = [c for c in certs if (c.get("attributes") or {}).get("displayName") == "Created via API"]
+          print(f"Found {len(certs)} dev certs ({len(ci_dev)} Created via API)")
+          for c in ci_dev:
+              cid = c["id"]
+              print(f"Revoking stale CI dev cert {cid}")
+              asc(f"/v1/certificates/{cid}", method="DELETE")
+          PY
+
+      - name: Archive iOS App
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          mkdir -p ios/build
+          xcodebuild \
+            -project ios/MiaomiaoAI.xcodeproj \
+            -scheme MiaomiaoAI \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath ios/build/MiaomiaoAI.xcarchive \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            archive
+
+      - name: Export and Upload to TestFlight
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          python3 - <<'PY'
+          import plistlib, os, pathlib
+          p = pathlib.Path("ios/ExportOptions.plist")
+          data = plistlib.loads(p.read_bytes())
+          data["teamID"] = os.environ["TEAM_ID"]
+          p.write_bytes(plistlib.dumps(data))
+          PY
+          xcodebuild \
+            -exportArchive \
+            -archivePath ios/build/MiaomiaoAI.xcarchive \
+            -exportOptionsPlist ios/ExportOptions.plist \
+            -exportPath ios/build/export \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Cleanup temporary key
+        if: always()
+        run: rm -rf "$HOME/.appstoreconnect/private_keys"

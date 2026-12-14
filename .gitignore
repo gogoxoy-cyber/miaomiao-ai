@@ -1,0 +1,8 @@
+node_modules
+dist
+server/sleep-sync.json
+server/ocr-bin
+喵喵AI.app
+ios/build
+ios/MiaomiaoAI.xcodeproj
+.DS_Store
