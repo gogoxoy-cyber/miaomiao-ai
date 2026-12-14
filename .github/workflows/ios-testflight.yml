@@ -136,6 +136,10 @@ jobs:
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             archive
+          echo "Verifying WebDist bundle inside xcarchive..."
+          test -f ios/build/MiaomiaoAI.xcarchive/Products/Applications/MiaomiaoAI.app/WebDist/index.html
+          ls -la ios/build/MiaomiaoAI.xcarchive/Products/Applications/MiaomiaoAI.app/WebDist/
+          ls -la ios/build/MiaomiaoAI.xcarchive/Products/Applications/MiaomiaoAI.app/WebDist/assets/
 
       - name: Export and Upload to TestFlight
         env:
