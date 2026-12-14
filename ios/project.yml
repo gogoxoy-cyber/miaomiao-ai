@@ -11,13 +11,11 @@ targets:
       - path: MiaomiaoAI
       - path: WebDist
         type: folder
-    info:
-      path: MiaomiaoAI/Info.plist
-    entitlements:
-      path: MiaomiaoAI/MiaomiaoAI.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jianguan.miaomiaoai
+        INFOPLIST_FILE: MiaomiaoAI/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MiaomiaoAI/MiaomiaoAI.entitlements
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
         MARKETING_VERSION: 1.0.0

@@ -103,7 +103,7 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
     // Title
     ctx.fillStyle = '#3A2E33';
     ctx.font = 'bold 38px "PingFang SC", sans-serif';
-    ctx.fillText('喵喵 AI · 每周训练·健康·饮食分析图', 48, 78);
+    ctx.fillText('贝和团 · 每周训练·健康·饮食分析图', 48, 78);
     ctx.fillStyle = '#8E7F85';
     ctx.font = '22px "PingFang SC", sans-serif';
     ctx.fillText(`生成日期：${new Date().toISOString().slice(0, 10)} · 免VPN个人伴侣周报`, 48, 118);
@@ -211,7 +211,7 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
   };
 
   const handleShareText = async () => {
-    const text = `【喵喵AI周报】训练${totalWorkoutMins}分钟(${totalKcal}千卡)，睡眠均分${avgSleepScore}分，餐饮支出¥${foodSpend.toFixed(0)}，待办完成率${todoRate}%。建议：${advice}`;
+    const text = `【贝和团周报】训练${totalWorkoutMins}分钟(${totalKcal}千卡)，睡眠均分${avgSleepScore}分，餐饮支出¥${foodSpend.toFixed(0)}，待办完成率${todoRate}%。建议：${advice}`;
     if (navigator.share) {
       await navigator.share({ title: '我的每周训练健康饮食分析', text }).catch(() => {});
     } else if (navigator.clipboard) {

@@ -5,7 +5,7 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>喵喵 AI</string>
+  <string>贝和团</string>
   <key>CFBundleExecutable</key>
   <string>$(EXECUTABLE_NAME)</string>
   <key>CFBundleIdentifier</key>
@@ -13,13 +13,13 @@
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>MiaomiaoAI</string>
+  <string>$(PRODUCT_NAME)</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>$(MARKETING_VERSION)</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>$(CURRENT_PROJECT_VERSION)</string>
   <key>LSRequiresIPhoneOS</key>
   <true/>
   <key>UIRequiresFullScreen</key>
@@ -39,13 +39,17 @@
     <string>UIInterfaceOrientationLandscapeRight</string>
   </array>
   <key>NSCameraUsageDescription</key>
-  <string>用于古典舞和女团舞 AI 实时姿态纠错指导</string>
+  <string>用于古典舞和女团舞 AI 实时动作识别与姿态纠错指导</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>用于在练习舞蹈录制视频或语音互动时采集音频</string>
   <key>NSPhotoLibraryUsageDescription</key>
   <string>用于上传账单或苹果健康睡眠截图进行自动预分类与评分，并保存练舞视频</string>
   <key>NSPhotoLibraryAddUsageDescription</key>
   <string>用于保存练舞高清视频和每周训练健康分析图到相册</string>
   <key>NSHealthShareUsageDescription</key>
-  <string>读取苹果健康中的睡眠数据为您生成每日睡眠评分</string>
+  <string>用于读取 Apple 健康中的睡眠时长与各睡眠阶段数据，为您生成每日睡眠质量评分与周报分析。</string>
+  <key>NSHealthUpdateUsageDescription</key>
+  <string>用于在贝和团中同步并记录您的睡眠与舞蹈运动训练数据到 Apple 健康，以便持续跟踪健康状态。</string>
   <key>UIFileSharingEnabled</key>
   <true/>
   <key>LSSupportsOpeningDocumentsInPlace</key>

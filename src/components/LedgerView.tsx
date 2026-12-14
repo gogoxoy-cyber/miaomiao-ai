@@ -244,7 +244,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             <button
               onClick={onClose}
               className="mt-1 p-1.5 rounded-full bg-white border-[1.5px] border-[#3A2E33]/75 text-[#3A2E33] shadow-[0_2px_0_rgba(58,46,51,0.12)] active:translate-y-0.5 transition"
-              title="返回喵喵 AI"
+              title="返回贝和团"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
