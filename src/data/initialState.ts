@@ -1,4 +1,4 @@
-import { AiConfig, ChatMessage, DailyLog, LabExperiment, LedgerEntry, MemoryItem, SleepRecord, TodoItem, UserProfile } from '../types';
+import { AiConfig, ChatMessage, DailyLog, DailyStepsRecord, LabExperiment, LedgerEntry, MemoryItem, SleepRecord, TodoItem, UserProfile } from '../types';
 
 export const INITIAL_MEMORIES: MemoryItem[] = [
   { id: 'm1', category: 'preference', content: '喜欢喝拿铁，不太喜欢太苦的咖啡', createdAt: '2026-11-18' },
@@ -114,9 +114,19 @@ export const INITIAL_SLEEP_RECORDS: SleepRecord[] = [
     remMinutes: 98,
     awakeCount: 0,
     score: 94,
-    source: 'apple-shortcut',
+    source: 'apple-health',
     summary: '黄金 7.5 小时高质量连续睡眠！',
   },
+];
+
+export const INITIAL_STEPS_RECORDS: DailyStepsRecord[] = [
+  { date: '2026-12-15', steps: 6840, distanceKm: 4.82, activeKcal: 215, source: 'apple-health' },
+  { date: '2026-12-14', steps: 9120, distanceKm: 6.45, activeKcal: 298, source: 'apple-health' },
+  { date: '2026-12-13', steps: 7650, distanceKm: 5.38, activeKcal: 244, source: 'apple-health' },
+  { date: '2026-12-12', steps: 5420, distanceKm: 3.79, activeKcal: 172, source: 'apple-health' },
+  { date: '2026-12-11', steps: 8390, distanceKm: 5.91, activeKcal: 268, source: 'apple-health' },
+  { date: '2026-12-10', steps: 6180, distanceKm: 4.35, activeKcal: 196, source: 'apple-health' },
+  { date: '2026-12-09', steps: 10240, distanceKm: 7.21, activeKcal: 334, source: 'apple-health' },
 ];
 
 export const INITIAL_TODOS: TodoItem[] = [

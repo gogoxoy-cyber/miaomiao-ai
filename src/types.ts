@@ -100,8 +100,16 @@ export interface SleepRecord {
   remMinutes: number;
   awakeCount: number;
   score: number;
-  source: 'apple-shortcut' | 'apple-screenshot' | 'manual';
+  source: 'apple-health' | 'apple-shortcut' | 'apple-screenshot' | 'manual';
   summary: string;
+}
+
+export interface DailyStepsRecord {
+  date: string; // YYYY-MM-DD
+  steps: number;
+  distanceKm: number;
+  activeKcal: number;
+  source: 'apple-health' | 'manual';
 }
 
 export interface UserProfile {

@@ -151,7 +151,20 @@ final class LocalWebServer {
         if FileManager.default.fileExists(atPath: targetURL.path),
            let fileData = try? Data(contentsOf: targetURL) {
             let mime = mimeType(for: targetURL.pathExtension.lowercased())
-            send(status: "200 OK", mime: mime, body: fileData, headOnly: method == "HEAD", on: connection)
+            if let rangeHeader = parseRangeHeader(requestText: requestText, totalLength: fileData.count) {
+                let slice = fileData.subdata(in: rangeHeader.start..<(rangeHeader.end + 1))
+                sendPartial(
+                    start: rangeHeader.start,
+                    end: rangeHeader.end,
+                    total: fileData.count,
+                    mime: mime,
+                    body: slice,
+                    headOnly: method == "HEAD",
+                    on: connection
+                )
+            } else {
+                send(status: "200 OK", mime: mime, body: fileData, headOnly: method == "HEAD", on: connection)
+            }
             return
         }
 
@@ -167,8 +180,46 @@ final class LocalWebServer {
         send(status: "404 Not Found", mime: "text/plain; charset=utf-8", body: Data("Not Found".utf8), headOnly: method == "HEAD", on: connection)
     }
 
+    private func parseRangeHeader(requestText: String, totalLength: Int) -> (start: Int, end: Int)? {
+        guard totalLength > 0 else { return nil }
+        for line in requestText.components(separatedBy: "\r\n") {
+            let lower = line.lowercased()
+            if lower.hasPrefix("range:") {
+                let val = line.dropFirst(6).trimmingCharacters(in: .whitespaces).lowercased()
+                guard val.hasPrefix("bytes=") else { return nil }
+                let spec = String(val.dropFirst(6)).components(separatedBy: ",").first ?? ""
+                let bounds = spec.components(separatedBy: "-")
+                guard bounds.count == 2 else { return nil }
+                let sStr = bounds[0].trimmingCharacters(in: .whitespaces)
+                let eStr = bounds[1].trimmingCharacters(in: .whitespaces)
+                if sStr.isEmpty, let suffix = Int(eStr), suffix > 0 {
+                    let start = max(0, totalLength - suffix)
+                    return (start, totalLength - 1)
+                }
+                if let start = Int(sStr), start >= 0, start < totalLength {
+                    let end = eStr.isEmpty ? (totalLength - 1) : min(totalLength - 1, Int(eStr) ?? (totalLength - 1))
+                    if start <= end {
+                        return (start, end)
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func sendPartial(start: Int, end: Int, total: Int, mime: String, body: Data, headOnly: Bool, on connection: NWConnection) {
+        let header = "HTTP/1.1 206 Partial Content\r\nContent-Type: \(mime)\r\nContent-Length: \(body.count)\r\nContent-Range: bytes \(start)-\(end)/\(total)\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        var response = Data(header.utf8)
+        if !headOnly {
+            response.append(body)
+        }
+        connection.send(content: response, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
     private func send(status: String, mime: String, body: Data, headOnly: Bool, on connection: NWConnection) {
-        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(mime)\r\nContent-Length: \(body.count)\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(mime)\r\nContent-Length: \(body.count)\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
         var response = Data(header.utf8)
         if !headOnly {
             response.append(body)

@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Activity, CalendarDays, Camera, CheckSquare, Moon, Send, Sparkles, Utensils, Wallet, Wifi } from 'lucide-react';
-import { AiConfig, ChatMessage, LedgerEntry, MemoryItem, SleepRecord, TodoItem, UserProfile } from '../types';
+import { AiConfig, ChatMessage, DailyStepsRecord, LedgerEntry, MemoryItem, SleepRecord, TodoItem, UserProfile } from '../types';
 
 interface HomeViewProps {
   profile: UserProfile;
@@ -10,6 +10,7 @@ interface HomeViewProps {
   ledgerEntries: LedgerEntry[];
   todos: TodoItem[];
   sleepRecords: SleepRecord[];
+  stepsRecords: DailyStepsRecord[];
   isSending: boolean;
   onSendMessage: (text: string) => void;
   onFeedRice: () => void;
@@ -39,6 +40,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   ledgerEntries,
   todos,
   sleepRecords,
+  stepsRecords,
   isSending,
   onSendMessage,
   onFeedRice,
@@ -163,6 +165,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         const doneTodos = todos.filter((t) => t.done).length;
         const nextTodo = todos.find((t) => !t.done);
         const latestSleep = sleepRecords[0]?.score || 88;
+        const todaySteps = stepsRecords[0]?.steps ?? 0;
         return (
           <div className="space-y-2">
             <div className="rounded-2xl bg-gradient-to-r from-[#FFF9E6] to-[#FFF2CF] border-[1.5px] border-[#3A2E33]/20 px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-xs">
@@ -203,9 +206,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
               >
                 <div>
                   <p className="text-[10px] text-[#8E7F85] flex items-center gap-1">
-                    <Moon className="w-3 h-3 text-[#8B6CE8]" /> 苹果睡眠评分
+                    <Moon className="w-3 h-3 text-[#8B6CE8]" /> 苹果健康 · 睡眠/步数
                   </p>
-                  <p className="text-xs font-extrabold text-[#3A2E33]">{latestSleep} 分 · 同步/识图</p>
+                  <p className="text-xs font-extrabold text-[#3A2E33]">
+                    {latestSleep}分 · {todaySteps.toLocaleString()}步
+                  </p>
                 </div>
                 <span className="text-xs font-bold text-[#8B6CE8]">&gt;</span>
               </button>

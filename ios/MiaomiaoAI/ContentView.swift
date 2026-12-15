@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import UIKit
+import Photos
 
 struct ContentView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
@@ -12,6 +13,7 @@ struct ContentView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(context.coordinator, name: "appleHealth")
+        config.userContentController.add(context.coordinator, name: "saveMedia")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.uiDelegate = context.coordinator
@@ -63,15 +65,99 @@ struct ContentView: UIViewRepresentable {
         var currentEntryURL: URL?
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "appleHealth" else { return }
-            HealthKitSleepManager.shared.fetchLastNightSleep { payload in
-                guard let payload = payload,
-                      let data = try? JSONSerialization.data(withJSONObject: payload),
-                      let json = String(data: data, encoding: .utf8) else { return }
-                DispatchQueue.main.async {
-                    self.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('appleHealthSleep', { detail: \(json) }))")
+            if message.name == "appleHealth" {
+                HealthKitSleepManager.shared.fetchHealthSummary { payload in
+                    guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                          let json = String(data: data, encoding: .utf8) else { return }
+                    DispatchQueue.main.async {
+                        self.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('appleHealthData', { detail: \(json) }))")
+                    }
+                }
+                return
+            }
+
+            if message.name == "saveMedia" {
+                handleSaveMedia(message.body)
+            }
+        }
+
+        private func handleSaveMedia(_ body: Any) {
+            guard let dict = body as? [String: Any],
+                  let relPath = dict["path"] as? String else {
+                notifySaveMedia(ok: false, message: "未能识别视频文件路径")
+                return
+            }
+            let cleaned = relPath
+                .replacingOccurrences(of: "./", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard let root = Bundle.main.resourceURL?.appendingPathComponent("WebDist", isDirectory: true) else {
+                notifySaveMedia(ok: false, message: "未找到内置视频目录")
+                return
+            }
+            let videoURL = root.appendingPathComponent(cleaned)
+            guard FileManager.default.fileExists(atPath: videoURL.path) else {
+                notifySaveMedia(ok: false, message: "内置示范视频不存在：\(cleaned)")
+                return
+            }
+
+            let saveBlock = {
+                PHPhotoLibrary.shared().performChanges({
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: videoURL)
+                }) { success, error in
+                    DispatchQueue.main.async {
+                        if success {
+                            self.notifySaveMedia(ok: true, message: "高清跳舞视频已保存到 iPhone 相册 ✓")
+                        } else {
+                            self.presentShareSheet(for: videoURL)
+                            if let error = error {
+                                self.notifySaveMedia(ok: true, message: "已打开系统分享面板保存视频（\(error.localizedDescription)）")
+                            }
+                        }
+                    }
                 }
             }
+
+            if #available(iOS 14, *) {
+                PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                    DispatchQueue.main.async {
+                        if status == .authorized || status == .limited {
+                            saveBlock()
+                        } else {
+                            self.presentShareSheet(for: videoURL)
+                            self.notifySaveMedia(ok: true, message: "已唤起系统保存/分享窗口，请点击「存储视频」")
+                        }
+                    }
+                }
+            } else {
+                PHPhotoLibrary.requestAuthorization { status in
+                    DispatchQueue.main.async {
+                        if status == .authorized {
+                            saveBlock()
+                        } else {
+                            self.presentShareSheet(for: videoURL)
+                            self.notifySaveMedia(ok: true, message: "已唤起系统保存/分享窗口，请点击「存储视频」")
+                        }
+                    }
+                }
+            }
+        }
+
+        private func presentShareSheet(for url: URL) {
+            guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                  let rootVC = scene.windows.first?.rootViewController else { return }
+            let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            if let pop = vc.popoverPresentationController {
+                pop.sourceView = rootVC.view
+                pop.sourceRect = CGRect(x: rootVC.view.bounds.midX, y: rootVC.view.bounds.midY, width: 1, height: 1)
+            }
+            rootVC.present(vc, animated: true)
+        }
+
+        private func notifySaveMedia(ok: Bool, message: String) {
+            let payload: [String: Any] = ["ok": ok, "message": message]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('saveMediaResult', { detail: \(json) }))")
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

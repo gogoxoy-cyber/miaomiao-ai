@@ -249,6 +249,8 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
   const [recordedVideoUrl, setRecordedVideoUrl] = useState<string | null>(null);
   const [recordedExt, setRecordedExt] = useState<'mp4' | 'webm'>('mp4');
   const [generatingDemoVideo, setGeneratingDemoVideo] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [showDemoVideo, setShowDemoVideo] = useState(true);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -266,6 +268,19 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
   const poseStatusRef = useRef<'good' | 'adjust' | 'idle'>('idle');
 
   const course = COURSES.find((c) => c.id === selectedCourseId) || COURSES[0];
+  const courseDemoVideoUrl = `./videos/${course.id}.mp4`;
+
+  useEffect(() => {
+    const onSaveResult = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (detail?.message) {
+        setSaveNotice(String(detail.message));
+        setTimeout(() => setSaveNotice(null), 3200);
+      }
+    };
+    window.addEventListener('saveMediaResult', onSaveResult);
+    return () => window.removeEventListener('saveMediaResult', onSaveResult);
+  }, []);
   const currentCue = course.cues[cueIndex % course.cues.length];
   cueRef.current = currentCue;
   courseIdRef.current = selectedCourseId;
@@ -638,6 +653,18 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
     a.click();
   };
 
+  const handleDownloadDemoVideo = () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const saveBridge = (window as any)?.webkit?.messageHandlers?.saveMedia;
+    if (saveBridge) {
+      saveBridge.postMessage({ path: `videos/${course.id}.mp4` });
+      return;
+    }
+    triggerDownloadUrl(courseDemoVideoUrl, `${course.tag}-贝和团高清示范.mp4`);
+    setSaveNotice('已开始下载高清示范视频（支持离线 60fps 播放）✨');
+    setTimeout(() => setSaveNotice(null), 2600);
+  };
+
   const generateAndDownloadCourseVideo = async () => {
     if (generatingDemoVideo || typeof MediaRecorder === 'undefined') return;
     setGeneratingDemoVideo(true);
@@ -934,46 +961,78 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
           ))}
         </div>
 
-        {/* Priority Dance Video Download Bar (Improves Playback Quality) */}
+        {/* Priority Dance Video Download Bar & Built-in HD Video Player */}
         <div className="rounded-2xl bg-gradient-to-r from-[#24293E] to-[#3A344D] text-white p-3.5 flex items-center justify-between gap-2 shadow-sm">
           <div className="min-w-0">
             <p className="text-xs font-bold text-[#FCE3A6] flex items-center gap-1">
               <Download className="w-3.5 h-3.5" />
-              优先下载高清跳舞视频 · 本地流畅播放
+              优先下载高清跳舞示范视频 · 离线流畅跟跳
             </p>
             <p className="text-[10px] text-white/75 truncate mt-0.5">
-              {recordedVideoUrl
-                ? '已生成高清练舞/示范视频，点右侧直接保存到本地'
-                : '下载后离线 60fps 播放不卡顿，开摄像头也会自动录制'}
+              已内置 {course.tag} 高清 MP4 示范视频，支持离线播放与保存到手机相册
             </p>
           </div>
-          {recordedVideoUrl ? (
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
-              onClick={() => triggerDownloadUrl(recordedVideoUrl, `${course.tag}-高清视频.${recordedExt}`)}
-              className="px-3 py-1.5 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-[11px] font-bold shrink-0 active:scale-95 transition"
+              onClick={handleDownloadDemoVideo}
+              className="px-3 py-1.5 rounded-full bg-gradient-to-r from-[#F9D98C] to-[#F3B95F] text-[#3B2A14] text-[11px] font-bold active:scale-95 transition"
             >
               ⬇️ 下载视频
             </button>
-          ) : (
+            {recordedVideoUrl && (
+              <button
+                onClick={() => triggerDownloadUrl(recordedVideoUrl, `${course.tag}-个人录制.${recordedExt}`)}
+                className="px-2.5 py-1.5 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-[11px] font-bold active:scale-95 transition"
+              >
+                存录制
+              </button>
+            )}
+          </div>
+        </div>
+
+        {saveNotice && (
+          <div className="rounded-2xl bg-[#EEFDF5] border border-[#28A066]/30 px-3.5 py-2 text-xs text-[#1E7A4D] font-semibold">
+            {saveNotice}
+          </div>
+        )}
+
+        {/* Built-in Course Dance Demo Video Player */}
+        <div className="soft-card p-3 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-bold text-[#3A2E33] flex items-center gap-1.5">
+              <Play className="w-3.5 h-3.5 text-[#F45D7D]" />
+              {course.title} · 高清跟练示范视频
+            </span>
             <button
-              onClick={generateAndDownloadCourseVideo}
-              disabled={generatingDemoVideo}
-              className="px-3 py-1.5 rounded-full bg-gradient-to-r from-[#F9D98C] to-[#F3B95F] text-[#3B2A14] text-[11px] font-bold shrink-0 active:scale-95 transition disabled:opacity-60"
+              onClick={() => setShowDemoVideo((v) => !v)}
+              className="text-[11px] text-[#8B6CE8] font-semibold"
             >
-              {generatingDemoVideo ? '生成中...' : '⬇️ 生成示范视频'}
+              {showDemoVideo ? '收起画面' : '展开视频'}
             </button>
+          </div>
+          {showDemoVideo && (
+            <video
+              key={course.id}
+              src={courseDemoVideoUrl}
+              controls
+              playsInline
+              autoPlay
+              loop
+              muted
+              className="w-full rounded-2xl bg-[#FFF6F4] max-h-52 object-contain"
+            />
           )}
         </div>
 
         {recordedVideoUrl && !isRunning && (
           <div className="soft-card p-3 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-[#3A2E33]">本地高清视频预览（零卡顿）</span>
+              <span className="font-bold text-[#3A2E33]">我的练舞录制回放</span>
               <button
-                onClick={() => triggerDownloadUrl(recordedVideoUrl, `${course.tag}-高清视频.${recordedExt}`)}
+                onClick={() => triggerDownloadUrl(recordedVideoUrl, `${course.tag}-我的录制.${recordedExt}`)}
                 className="text-[#F45D7D] font-bold flex items-center gap-1"
               >
-                <Download className="w-3.5 h-3.5" /> 保存到手机
+                <Download className="w-3.5 h-3.5" /> 导出录制
               </button>
             </div>
             <video src={recordedVideoUrl} controls playsInline className="w-full rounded-xl max-h-48 bg-black" />

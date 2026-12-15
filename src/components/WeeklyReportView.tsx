@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowLeft, Bell, Download, Share2, Sparkles } from 'lucide-react';
-import { AiConfig, DailyLog, LedgerEntry, MemoryItem, SleepRecord, TodoItem, WorkoutRecord } from '../types';
+import { AiConfig, DailyLog, DailyStepsRecord, LedgerEntry, MemoryItem, SleepRecord, TodoItem, WorkoutRecord } from '../types';
 import { MiniBarRow, MiniSparkline } from './Charts';
 
 interface WeeklyReportViewProps {
@@ -8,6 +8,7 @@ interface WeeklyReportViewProps {
   memories: MemoryItem[];
   workoutRecords: WorkoutRecord[];
   sleepRecords: SleepRecord[];
+  stepsRecords: DailyStepsRecord[];
   ledgerEntries: LedgerEntry[];
   todos: TodoItem[];
   aiConfig: AiConfig;
@@ -19,6 +20,7 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
   memories,
   workoutRecords,
   sleepRecords,
+  stepsRecords,
   ledgerEntries,
   todos,
   aiConfig,
@@ -42,12 +44,16 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
   const doneTodos = todos.filter((t) => t.done).length;
   const todoRate = todos.length ? Math.round((doneTodos / todos.length) * 100) : 100;
 
+  const avgSteps = stepsRecords.length
+    ? Math.round(stepsRecords.slice(0, 7).reduce((s, r) => s + r.steps, 0) / Math.min(7, stepsRecords.length))
+    : 0;
+
   const [weeklyAutoSend, setWeeklyAutoSend] = useState(() => {
     return localStorage.getItem('mm_weekly_auto_send') !== '0';
   });
   const [findings, setFindings] = useState<string[]>([
     `本周共完成 ${workoutRecords.length} 次古典舞/运动训练（累计 ${totalWorkoutMins} 分钟，燃脂 ${totalKcal} kcal），平均仪态评分 ${avgDanceScore}%`,
-    `苹果健康睡眠均分 ${avgSleepScore} 分，15:00 前喝咖啡的日子入睡明显更快`,
+    `苹果健康日均步行 ${avgSteps.toLocaleString()} 步 · 睡眠均分 ${avgSleepScore} 分，15:00 前喝咖啡的日子入睡明显更快`,
     `本周餐饮美食支出 ¥${foodSpend.toFixed(0)}（共 ${foodEntries.length} 笔，咖啡 ${totalCoffee} 杯），饮食与作息配合稳定！`,
   ]);
   const [advice, setAdvice] = useState(

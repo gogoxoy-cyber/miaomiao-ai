@@ -9,6 +9,7 @@ import {
   INITIAL_MEMORIES,
   INITIAL_PROFILE,
   INITIAL_SLEEP_RECORDS,
+  INITIAL_STEPS_RECORDS,
   INITIAL_TODOS,
 } from './data/initialState';
 import {
@@ -16,6 +17,7 @@ import {
   AiConfig,
   ChatMessage,
   DailyLog,
+  DailyStepsRecord,
   LabExperiment,
   LedgerCategory,
   LedgerEntry,
@@ -101,6 +103,7 @@ export function App() {
   const [ledgerEntries, setLedgerEntries] = usePersistedState<LedgerEntry[]>('mm_ledger_v1', INITIAL_LEDGER);
   const [todos, setTodos] = usePersistedState<TodoItem[]>('mm_todos_v1', INITIAL_TODOS);
   const [sleepRecords, setSleepRecords] = usePersistedState<SleepRecord[]>('mm_sleep_v1', INITIAL_SLEEP_RECORDS);
+  const [stepsRecords, setStepsRecords] = usePersistedState<DailyStepsRecord[]>('mm_steps_v1', INITIAL_STEPS_RECORDS);
   const [workoutRecords, setWorkoutRecords] = usePersistedState<WorkoutRecord[]>('mm_workouts_v1', [
     {
       id: 'w1',
@@ -217,6 +220,14 @@ export function App() {
       },
     ]);
     pushToast(`今日苹果睡眠评分：${rec.score} 分 🌙`);
+  };
+
+  const handleMergeSteps = (synced: DailyStepsRecord[]) => {
+    setStepsRecords((prev) => {
+      const dates = new Set(synced.map((s) => s.date));
+      const merged = [...synced, ...prev.filter((p) => !dates.has(p.date))];
+      return merged.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 14);
+    });
   };
 
   const handleSendMessage = async (text: string) => {
@@ -387,6 +398,7 @@ export function App() {
               ledgerEntries={ledgerEntries}
               todos={todos}
               sleepRecords={sleepRecords}
+              stepsRecords={stepsRecords}
               isSending={isSending}
               onSendMessage={handleSendMessage}
               onFeedRice={() => {
@@ -518,6 +530,7 @@ export function App() {
             memories={memories}
             workoutRecords={workoutRecords}
             sleepRecords={sleepRecords}
+            stepsRecords={stepsRecords}
             ledgerEntries={ledgerEntries}
             todos={todos}
             aiConfig={aiConfig}
@@ -565,18 +578,22 @@ export function App() {
           />
         )}
 
-        {/* Apple Health Sleep Score Screen */}
+        {/* Apple Health Sleep & Steps Screen */}
         {showSleep && (
           <SleepHealthView
             records={sleepRecords}
+            stepsRecords={stepsRecords}
+            workoutRecords={workoutRecords}
+            logs={logs}
             onAddSleep={handleAddSleepRecord}
             onMergeSynced={(synced) => {
               setSleepRecords((prev) => {
                 const dates = new Set(synced.map((s) => s.date));
-                return [...synced, ...prev.filter((p) => !dates.has(p.date))];
+                return [...synced, ...prev.filter((p) => !dates.has(p.date))].sort((a, b) => (a.date < b.date ? 1 : -1));
               });
-              pushToast(`已同步 ${synced.length} 条苹果健康睡眠记录 🌙`);
+              pushToast(`已直连同步 ${synced.length} 条苹果健康睡眠记录 🌙`);
             }}
+            onMergeSteps={handleMergeSteps}
             onClose={() => setShowSleep(false)}
           />
         )}
