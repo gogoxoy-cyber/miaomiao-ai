@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { FlaskConical, Heart, Home, User } from 'lucide-react';
 import {
+  BUILTIN_DEEPSEEK_KEY,
   INITIAL_AI_CONFIG,
   INITIAL_CHAT,
   INITIAL_EXPERIMENTS,
@@ -16,13 +17,18 @@ import {
   ActiveTab,
   AiConfig,
   ChatMessage,
+  ChatSession,
   DailyLog,
   DailyStepsRecord,
+  DailyWaterLog,
   LabExperiment,
   LedgerCategory,
   LedgerEntry,
+  MealType,
   MemoryCategory,
   MemoryItem,
+  NutritionEntry,
+  NutritionGoals,
   SleepRecord,
   ThemeKey,
   TodoItem,
@@ -37,12 +43,41 @@ import { HomeView } from './components/HomeView';
 import { LabView } from './components/LabView';
 import { LedgerView } from './components/LedgerView';
 import { MemoryView } from './components/MemoryView';
+import { NutritionView } from './components/NutritionView';
 import { ProfileView } from './components/ProfileView';
 import { SleepHealthView } from './components/SleepHealthView';
 import { TodoView } from './components/TodoView';
 import { WeeklyReportView } from './components/WeeklyReportView';
 import { QuickChatModal } from './components/QuickChatModal';
+import { ClickEffectsLayer } from './components/ClickEffectsLayer';
 import { sendChatSmart } from './utils/standaloneAi';
+
+const DEFAULT_NUTRITION_GOALS: NutritionGoals = {
+  calories: 1800,
+  protein: 75,
+  carbs: 210,
+  fat: 55,
+  waterCups: 8,
+};
+
+function makeWelcomeSession(petName = '贝和团'): ChatSession {
+  const now = new Date();
+  const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  return {
+    id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    title: '新聊天',
+    createdAt: now.toISOString().slice(0, 10),
+    updatedAt: timeStr,
+    messages: [
+      {
+        id: `welcome-${Date.now()}`,
+        role: 'assistant',
+        content: `喵~ 我是${petName}！可以直接发照片让我看图分析，或者跟我说「帮我加个待办 / 记一餐营养 / 记一笔账」，我都能立刻帮你安排好 ✨`,
+        timestamp: timeStr,
+      },
+    ],
+  };
+}
 
 function usePersistedState<T>(key: string, fallback: T) {
   const [state, setState] = useState<T>(() => {
@@ -92,6 +127,7 @@ export function App() {
   const [showTodos, setShowTodos] = useState(false);
   const [showSleep, setShowSleep] = useState(false);
   const [showCare, setShowCare] = useState(false);
+  const [showNutrition, setShowNutrition] = useState(false);
   const [showQuickChat, setShowQuickChat] = useState(false);
   const [showAiModal, setShowAiModal] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -104,20 +140,133 @@ export function App() {
   const [todos, setTodos] = usePersistedState<TodoItem[]>('mm_todos_v1', INITIAL_TODOS);
   const [sleepRecords, setSleepRecords] = usePersistedState<SleepRecord[]>('mm_sleep_v1', INITIAL_SLEEP_RECORDS);
   const [stepsRecords, setStepsRecords] = usePersistedState<DailyStepsRecord[]>('mm_steps_v1', INITIAL_STEPS_RECORDS);
-  const [workoutRecords, setWorkoutRecords] = usePersistedState<WorkoutRecord[]>('mm_workouts_v1', [
-    {
-      id: 'w1',
-      courseTitle: '🪷 古典舞身韵 · 山膀与托掌',
-      durationSec: 420,
-      score: 94,
-      reps: 12,
-      calories: 41,
-      date: '2026-12-14',
-    },
-  ]);
-  const [messages, setMessages] = usePersistedState<ChatMessage[]>('mm_chat_v1', INITIAL_CHAT);
+  const [workoutRecords, setWorkoutRecords] = usePersistedState<WorkoutRecord[]>('mm_workouts_v1', []);
+  const [nutritionEntries, setNutritionEntries] = usePersistedState<NutritionEntry[]>('mm_nutrition_v1', []);
+  const [waterLogs, setWaterLogs] = usePersistedState<DailyWaterLog[]>('mm_water_v1', []);
+  const [nutritionGoals, setNutritionGoals] = usePersistedState<NutritionGoals>(
+    'mm_nutrition_goals_v1',
+    DEFAULT_NUTRITION_GOALS
+  );
+  const [chatSessions, setChatSessions] = useState<ChatSession[]>(() => {
+    try {
+      const saved = localStorage.getItem('mm_chat_sessions_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed as ChatSession[];
+      }
+      // Migrate legacy single chat history into first session if present
+      const legacy = localStorage.getItem('mm_chat_v1');
+      if (legacy) {
+        const parsedLegacy = JSON.parse(legacy);
+        if (Array.isArray(parsedLegacy) && parsedLegacy.length > 0) {
+          const firstUser = parsedLegacy.find((m: ChatMessage) => m.role === 'user');
+          return [
+            {
+              id: 'chat-default',
+              title: firstUser?.content?.slice(0, 14) || '默认聊天',
+              createdAt: new Date().toISOString().slice(0, 10),
+              updatedAt: parsedLegacy[parsedLegacy.length - 1]?.timestamp || '刚刚',
+              messages: parsedLegacy as ChatMessage[],
+            },
+          ];
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [
+      {
+        id: 'chat-default',
+        title: '默认聊天',
+        createdAt: new Date().toISOString().slice(0, 10),
+        updatedAt: '刚刚',
+        messages: INITIAL_CHAT,
+      },
+    ];
+  });
+  const [activeChatId, setActiveChatId] = usePersistedState<string>('mm_active_chat_id_v1', 'chat-default');
   const [profile, setProfile] = usePersistedState<UserProfile>('mm_profile_v1', INITIAL_PROFILE);
   const [aiConfig, setAiConfig] = usePersistedState<AiConfig>('mm_ai_config_v1', INITIAL_AI_CONFIG);
+  const [clickFxEnabled, setClickFxEnabled] = usePersistedState<boolean>('mm_click_fx_v1', true);
+
+  // Quota-safe persistence for multi-session chats (strips old heavy images if storage approaches limit)
+  useEffect(() => {
+    try {
+      localStorage.setItem('mm_chat_sessions_v1', JSON.stringify(chatSessions));
+    } catch {
+      try {
+        const slim = chatSessions.map((s, sIdx) => ({
+          ...s,
+          messages: s.messages.map((m, mIdx) =>
+            sIdx === 0 && mIdx >= s.messages.length - 4 ? m : { ...m, images: undefined }
+          ),
+        }));
+        localStorage.setItem('mm_chat_sessions_v1', JSON.stringify(slim));
+      } catch {
+        // ignore if still full
+      }
+    }
+  }, [chatSessions]);
+
+  // One-time cleanup of old hardcoded demo sample records cached in localStorage
+  // + auto-activate built-in DeepSeek API when upgrading from demo mode
+  // (keeps any real records the user manually added!)
+  useEffect(() => {
+    try {
+      if (localStorage.getItem('mm_demo_cleaned_v3') !== '1') {
+        const demoLedgerIds = new Set(['tx1', 'tx2', 'tx3', 'tx4', 'tx5']);
+        const demoSleepIds = new Set(['sl1', 'sl2', 'sl3']);
+        const demoTodoIds = new Set(['td1', 'td2', 'td3', 'td4']);
+        const demoWorkoutIds = new Set(['w1']);
+        const demoStepDates = new Set([
+          '2026-12-15',
+          '2026-12-14',
+          '2026-12-13',
+          '2026-12-12',
+          '2026-12-11',
+          '2026-12-10',
+          '2026-12-09',
+        ]);
+
+        setLedgerEntries((prev) => prev.filter((e) => !demoLedgerIds.has(e.id)));
+        setSleepRecords((prev) => prev.filter((s) => !demoSleepIds.has(s.id)));
+        setTodos((prev) => prev.filter((t) => !demoTodoIds.has(t.id)));
+        setWorkoutRecords((prev) => prev.filter((w) => !demoWorkoutIds.has(w.id)));
+        setStepsRecords((prev) =>
+          prev.filter((s) => !(demoStepDates.has(s.date) && [6840, 9120, 7650, 5420, 8390, 6180, 10240].includes(s.steps)))
+        );
+        setProfile((prev) => ({
+          ...prev,
+          petName: prev.petName === '大肥鱼喵' ? '贝和团' : prev.petName,
+          name: prev.name === '喵喵少女' ? '贝和团主人' : prev.name,
+          riceBowls: prev.riceBowls === 18 && prev.tokensUsed === 1280 ? 0 : prev.riceBowls,
+          tokensUsed: prev.riceBowls === 18 && prev.tokensUsed === 1280 ? 0 : prev.tokensUsed,
+          joinedDays: prev.joinedDays === 56 ? 1 : prev.joinedDays,
+        }));
+        localStorage.setItem('mm_demo_cleaned_v3', '1');
+      }
+
+      if (BUILTIN_DEEPSEEK_KEY) {
+        setAiConfig((prev) => {
+          if (prev.provider === 'demo' || !prev.apiKey.trim()) {
+            return {
+              provider: 'deepseek',
+              apiKey: BUILTIN_DEEPSEEK_KEY,
+              baseUrl: 'https://api.deepseek.com/v1',
+              model: 'deepseek-flash',
+            };
+          }
+          if (prev.provider === 'deepseek' && (!prev.model || prev.model === 'deepseek-chat')) {
+            return { ...prev, model: 'deepseek-flash' };
+          }
+          return prev;
+        });
+      }
+    } catch {
+      // ignore storage errors
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const pushToast = (msg: string) => {
     setToast(msg);
@@ -230,23 +379,82 @@ export function App() {
     });
   };
 
-  const handleSendMessage = async (text: string) => {
+  const handleAddNutritionEntry = (entry: Omit<NutritionEntry, 'id'>) => {
+    setNutritionEntries((prev) => [
+      { ...entry, id: `nut-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` },
+      ...prev,
+    ]);
+    pushToast(`已记录营养：${entry.foodName}（${entry.calories} kcal）🥗`);
+  };
+
+  const handleDeleteNutritionEntry = (id: string) => {
+    setNutritionEntries((prev) => prev.filter((e) => e.id !== id));
+  };
+
+  const handleUpdateWater = (date: string, cups: number) => {
+    setWaterLogs((prev) => [
+      { date, cups },
+      ...prev.filter((w) => w.date !== date),
+    ]);
+  };
+
+  const handleCreateChatSession = () => {
+    const fresh = makeWelcomeSession(profile.petName);
+    setChatSessions((prev) => [fresh, ...prev]);
+    setActiveChatId(fresh.id);
+    pushToast('已创建新聊天 ✨');
+  };
+
+  const handleDeleteChatSession = (id: string) => {
+    setChatSessions((prev) => {
+      const remaining = prev.filter((s) => s.id !== id);
+      if (remaining.length === 0) {
+        const fresh = makeWelcomeSession(profile.petName);
+        setActiveChatId(fresh.id);
+        return [fresh];
+      }
+      if (activeChatId === id) {
+        setActiveChatId(remaining[0].id);
+      }
+      return remaining;
+    });
+  };
+
+  const currentChatSession =
+    chatSessions.find((s) => s.id === activeChatId) || chatSessions[0];
+
+  const handleSendMessage = async (text: string, images?: string[]) => {
     const now = new Date();
     const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const targetSession = currentChatSession || makeWelcomeSession(profile.petName);
+    const targetSessionId = targetSession.id;
+
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
       content: text,
+      images: images && images.length > 0 ? images : undefined,
       timestamp: timeStr,
     };
 
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    const nextHistory = [...targetSession.messages, userMsg];
+    const autoTitle =
+      targetSession.title === '新聊天' || targetSession.title === '默认聊天'
+        ? (text.trim() || '图片识图聊天').slice(0, 14)
+        : targetSession.title;
+
+    setChatSessions((prev) =>
+      prev.map((s) =>
+        s.id === targetSessionId
+          ? { ...s, title: autoTitle, updatedAt: timeStr, messages: nextHistory }
+          : s
+      )
+    );
     setIsSending(true);
 
     try {
       const data = await sendChatSmart({
-        messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
+        messages: nextHistory.map((m) => ({ role: m.role, content: m.content, images: m.images })),
         aiConfig,
         memories,
         petName: profile.petName,
@@ -293,6 +501,8 @@ export function App() {
         ]);
       }
 
+      const fullDate = now.toISOString().slice(0, 10);
+
       const extractedLedger: Array<{
         type: 'expense' | 'income';
         amount: number;
@@ -301,7 +511,6 @@ export function App() {
       }> = Array.isArray(data.ledgerEntries) ? data.ledgerEntries : [];
 
       if (extractedLedger.length > 0) {
-        const fullDate = now.toISOString().slice(0, 10);
         setLedgerEntries((prev) => [
           ...extractedLedger.map((item, idx) => ({
             id: `tx-${Date.now()}-${idx}`,
@@ -332,7 +541,42 @@ export function App() {
             priority: t.priority || '中',
             tag: t.tag || '日常',
             dueTime: t.dueTime,
-            createdAt: now.toISOString().slice(0, 10),
+            createdAt: fullDate,
+          })),
+          ...prev,
+        ]);
+      }
+
+      const extractedNutrition: Array<{
+        mealType: MealType;
+        foodName: string;
+        detectedItems?: string[];
+        nutrients?: string[];
+        calories: number;
+        protein: number;
+        carbs: number;
+        fat: number;
+        fiber?: number;
+        aiTip?: string;
+      }> = Array.isArray(data.nutritionEntries) ? data.nutritionEntries : [];
+
+      if (extractedNutrition.length > 0) {
+        setNutritionEntries((prev) => [
+          ...extractedNutrition.map((n, idx) => ({
+            id: `nut-${Date.now()}-${idx}`,
+            date: fullDate,
+            time: timeStr,
+            mealType: n.mealType || '加餐',
+            foodName: n.foodName,
+            detectedItems: n.detectedItems,
+            nutrients: n.nutrients,
+            calories: n.calories || 0,
+            protein: n.protein || 0,
+            carbs: n.carbs || 0,
+            fat: n.fat || 0,
+            fiber: n.fiber || 0,
+            photoUrl: images?.[0],
+            aiTip: n.aiTip,
           })),
           ...prev,
         ]);
@@ -344,15 +588,28 @@ export function App() {
         content: data.reply,
         timestamp: timeStr,
         extractedCount: extractedList.length,
+        addedTodos: extractedTodos.length > 0 ? extractedTodos.map((t) => t.title) : undefined,
+        addedLedger:
+          extractedLedger.length > 0
+            ? extractedLedger.map((l) => `${l.category} ¥${Number(l.amount).toFixed(2)}`)
+            : undefined,
+        addedNutrition:
+          extractedNutrition.length > 0
+            ? extractedNutrition.map((n) => `${n.foodName}(${n.calories}kcal)`)
+            : undefined,
       };
-      setMessages((prev) => [...prev, assistantMsg]);
-      setProfile((prev) => ({
-        ...prev,
-        tokensUsed: prev.tokensUsed + (data.tokensUsed || 60),
-      }));
+      setChatSessions((prev) =>
+        prev.map((s) =>
+          s.id === targetSessionId
+            ? { ...s, updatedAt: timeStr, messages: [...s.messages, assistantMsg] }
+            : s
+        )
+      );
 
       if (extractedTodos.length > 0) {
         pushToast(`已加入待办：${extractedTodos[0].title} ✅`);
+      } else if (extractedNutrition.length > 0) {
+        pushToast(`已记录营养：${extractedNutrition[0].foodName} 🥗`);
       } else if (extractedLedger.length > 0) {
         const first = extractedLedger[0];
         pushToast(`已记账：${first.category} ¥${Number(first.amount).toFixed(2)} 💰`);
@@ -361,24 +618,33 @@ export function App() {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '连接出错了';
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `err-${Date.now()}`,
-          role: 'assistant',
-          content: `喵呜...接口连接遇到了一点小问题（${msg}）。你可以检查一下「我的 → 配置接口」中的 API Key，或先切回「本地体验模式」哦~`,
-          timestamp: timeStr,
-        },
-      ]);
+      setChatSessions((prev) =>
+        prev.map((s) =>
+          s.id === targetSessionId
+            ? {
+                ...s,
+                updatedAt: timeStr,
+                messages: [
+                  ...s.messages,
+                  {
+                    id: `err-${Date.now()}`,
+                    role: 'assistant',
+                    content: `喵呜...接口连接遇到了一点小问题（${msg}），稍后再试一次哦~`,
+                    timestamp: timeStr,
+                  },
+                ],
+              }
+            : s
+        )
+      );
     } finally {
       setIsSending(false);
     }
   };
 
-  const lastAssistantReply = [...messages].reverse().find((m) => m.role === 'assistant')?.content;
-
   return (
     <div className={`min-h-dvh bg-gradient-to-b ${THEME_BG[profile.theme]} flex justify-center`}>
+      <ClickEffectsLayer enabled={clickFxEnabled} />
       <div className="w-full max-w-md min-h-dvh relative flex flex-col px-4 pt-safe">
         {/* Toast */}
         {toast && (
@@ -393,24 +659,25 @@ export function App() {
             <HomeView
               profile={profile}
               aiConfig={aiConfig}
-              messages={messages}
               memories={memories}
               ledgerEntries={ledgerEntries}
               todos={todos}
               sleepRecords={sleepRecords}
               stepsRecords={stepsRecords}
-              isSending={isSending}
+              nutritionEntries={nutritionEntries}
               onSendMessage={handleSendMessage}
               onFeedRice={() => {
                 setProfile((p) => ({ ...p, riceBowls: p.riceBowls + 1 }));
                 pushToast('投喂成功！白饭 +1 碗 🍚');
               }}
+              onOpenQuickChat={() => setShowQuickChat(true)}
               onOpenReport={() => setShowReport(true)}
               onOpenLedger={() => setShowLedger(true)}
               onOpenDance={() => setShowDance(true)}
               onOpenTodos={() => setShowTodos(true)}
               onOpenSleep={() => setShowSleep(true)}
               onOpenCare={() => setShowCare(true)}
+              onOpenNutrition={() => setShowNutrition(true)}
               onToggleTodo={handleToggleTodo}
               onOpenAiSettings={() => {
                 setActiveTab('profile');
@@ -458,7 +725,17 @@ export function App() {
               onOpenTodos={() => setShowTodos(true)}
               onOpenSleep={() => setShowSleep(true)}
               onOpenCare={() => setShowCare(true)}
+              onOpenNutrition={() => setShowNutrition(true)}
+              onOpenQuickChat={() => setShowQuickChat(true)}
               onJumpLab={() => setActiveTab('lab')}
+              clickFxEnabled={clickFxEnabled}
+              onToggleClickFx={() => {
+                setClickFxEnabled((v) => {
+                  const next = !v;
+                  pushToast(next ? '点击动画特效已开启 ✨' : '点击动画特效已关闭');
+                  return next;
+                });
+              }}
             />
           )}
         </main>
@@ -469,7 +746,7 @@ export function App() {
             <button
               onClick={() => setActiveTab('home')}
               className={`flex flex-col items-center py-1 gap-0.5 text-[10px] font-medium ${
-                activeTab === 'home' ? 'text-[#F45D7D]' : 'text-[#9A8990]'
+                activeTab === 'home' ? 'text-[#F45D7D] animate-tab-bounce' : 'text-[#9A8990]'
               }`}
             >
               <Home className="w-5 h-5" />
@@ -479,7 +756,7 @@ export function App() {
             <button
               onClick={() => setActiveTab('lab')}
               className={`flex flex-col items-center py-1 gap-0.5 text-[10px] font-medium ${
-                activeTab === 'lab' ? 'text-[#F45D7D]' : 'text-[#9A8990]'
+                activeTab === 'lab' ? 'text-[#F45D7D] animate-tab-bounce' : 'text-[#9A8990]'
               }`}
             >
               <FlaskConical className="w-5 h-5" />
@@ -491,7 +768,7 @@ export function App() {
               <button
                 onClick={() => setShowQuickChat(true)}
                 className="w-14 h-14 rounded-full p-1 bg-white shadow-[0_6px_20px_rgba(255,126,151,0.38)] border-2 border-[#FFD2DC] active:scale-95 transition"
-                title="快速呼叫大肥鱼喵"
+                title="快速呼叫贝和团"
               >
                 <img
                   src="./images/cat-avatar.jpg"
@@ -504,7 +781,7 @@ export function App() {
             <button
               onClick={() => setActiveTab('memory')}
               className={`flex flex-col items-center py-1 gap-0.5 text-[10px] font-medium ${
-                activeTab === 'memory' ? 'text-[#F45D7D]' : 'text-[#9A8990]'
+                activeTab === 'memory' ? 'text-[#F45D7D] animate-tab-bounce' : 'text-[#9A8990]'
               }`}
             >
               <Heart className={`w-5 h-5 ${activeTab === 'memory' ? 'fill-[#FFEAF0]' : ''}`} />
@@ -514,7 +791,7 @@ export function App() {
             <button
               onClick={() => setActiveTab('profile')}
               className={`flex flex-col items-center py-1 gap-0.5 text-[10px] font-medium ${
-                activeTab === 'profile' ? 'text-[#F45D7D]' : 'text-[#9A8990]'
+                activeTab === 'profile' ? 'text-[#F45D7D] animate-tab-bounce' : 'text-[#9A8990]'
               }`}
             >
               <User className="w-5 h-5" />
@@ -546,6 +823,10 @@ export function App() {
             aiConfig={aiConfig}
             onAddEntry={handleAddLedgerEntry}
             onDeleteEntry={handleDeleteLedgerEntry}
+            onClearAllEntries={() => {
+              setLedgerEntries([]);
+              pushToast('已清空全部账单记录');
+            }}
             onUpdateBudget={(budget) => {
               setProfile((p) => ({ ...p, monthlyBudget: budget }));
               pushToast(`本月预算已更新为 ¥${budget}`);
@@ -585,6 +866,7 @@ export function App() {
             stepsRecords={stepsRecords}
             workoutRecords={workoutRecords}
             logs={logs}
+            aiConfig={aiConfig}
             onAddSleep={handleAddSleepRecord}
             onMergeSynced={(synced) => {
               setSleepRecords((prev) => {
@@ -608,13 +890,39 @@ export function App() {
           />
         )}
 
-        {/* Quick AI Chat Sheet */}
+        {/* Nutrition Screen (AI Food Photo -> Ingredients & Nutrients) */}
+        {showNutrition && (
+          <NutritionView
+            entries={nutritionEntries}
+            waterLogs={waterLogs}
+            goals={nutritionGoals}
+            aiConfig={aiConfig}
+            onAddEntry={handleAddNutritionEntry}
+            onDeleteEntry={handleDeleteNutritionEntry}
+            onUpdateWater={handleUpdateWater}
+            onUpdateGoals={(nextGoals) => {
+              setNutritionGoals(nextGoals);
+              pushToast('每日营养目标已更新 🥗');
+            }}
+            onClose={() => setShowNutrition(false)}
+          />
+        )}
+
+        {/* Center Mascot Full AI Chat (Vision + Multi-Session + Auto Todos/Nutrition/Ledger) */}
         {showQuickChat && (
           <QuickChatModal
             petName={profile.petName}
+            aiConfig={aiConfig}
             isSending={isSending}
-            lastReply={lastAssistantReply}
+            sessions={chatSessions}
+            activeSessionId={currentChatSession?.id || activeChatId}
+            onSelectSession={(id) => setActiveChatId(id)}
+            onCreateSession={handleCreateChatSession}
+            onDeleteSession={handleDeleteChatSession}
             onSend={handleSendMessage}
+            onOpenTodos={() => setShowTodos(true)}
+            onOpenLedger={() => setShowLedger(true)}
+            onOpenNutrition={() => setShowNutrition(true)}
             onClose={() => setShowQuickChat(false)}
           />
         )}

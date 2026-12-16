@@ -32,8 +32,20 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  images?: string[];
   timestamp: string;
   extractedCount?: number;
+  addedTodos?: string[];
+  addedLedger?: string[];
+  addedNutrition?: string[];
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
 }
 
 export type AiProvider = 'demo' | 'deepseek' | 'qwen' | 'kimi' | 'zhipu' | 'siliconflow' | 'custom';
@@ -89,6 +101,17 @@ export interface TodoItem {
   createdAt: string;
 }
 
+export interface SleepScoreBreakdown {
+  durationScore: number;
+  deepScore: number;
+  remScore: number;
+  efficiencyScore: number;
+  deepPct: number;
+  remPct: number;
+  corePct: number;
+  efficiencyPct: number;
+}
+
 export interface SleepRecord {
   id: string;
   date: string; // YYYY-MM-DD
@@ -97,9 +120,14 @@ export interface SleepRecord {
   inBedMinutes: number;
   asleepMinutes: number;
   deepMinutes: number;
+  coreMinutes?: number;
   remMinutes: number;
+  awakeMinutes?: number;
   awakeCount: number;
+  hasStageData?: boolean;
+  sourceName?: string;
   score: number;
+  scoreBreakdown?: SleepScoreBreakdown;
   source: 'apple-health' | 'apple-shortcut' | 'apple-screenshot' | 'manual';
   summary: string;
 }
@@ -123,6 +151,39 @@ export interface UserProfile {
   dailyCoffeeLimit: number;
   monthlyBudget: number;
   theme: ThemeKey;
+}
+
+export type MealType = '早餐' | '午餐' | '晚餐' | '加餐';
+
+export interface NutritionEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  time: string; // HH:mm
+  mealType: MealType;
+  foodName: string;
+  detectedItems?: string[]; // AI 识别出的每样食材/食物
+  nutrients?: string[]; // 富含的维生素/矿物质/关键营养素标签
+  calories: number; // kcal
+  protein: number; // g
+  carbs: number; // g
+  fat: number; // g
+  fiber?: number; // g
+  note?: string;
+  photoUrl?: string;
+  aiTip?: string;
+}
+
+export interface NutritionGoals {
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  waterCups: number;
+}
+
+export interface DailyWaterLog {
+  date: string; // YYYY-MM-DD
+  cups: number; // 1 cup = 250ml
 }
 
 export type ActiveTab = 'home' | 'lab' | 'memory' | 'profile';
