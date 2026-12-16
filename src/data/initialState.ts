@@ -61,104 +61,51 @@ export const INITIAL_CHAT: ChatMessage[] = [
   {
     id: 'c1',
     role: 'assistant',
-    content: '喵~ 我是大肥鱼喵！我已经把你的喜好和日常习惯都记在「记忆中心」啦。不用开 VPN，随时跟我聊天、记录咖啡和睡眠，或者喂我一碗白饭吧 🍚✨',
-    timestamp: '00:20',
+    content: '喵~ 我是贝和团！随时跟我聊天、一句话记账、记录待办，或者去真人舞蹈视频馆跟着跳舞吧 ✨',
+    timestamp: '刚刚',
   },
 ];
 
-export const INITIAL_LEDGER: LedgerEntry[] = [
-  { id: 'tx1', type: 'expense', amount: 58, category: '餐饮美食', note: '沙拉轻食 · 冰拿铁', date: '2026-12-15', time: '12:40' },
-  { id: 'tx2', type: 'expense', amount: 126.3, category: '日用购物', note: '超市购物', date: '2026-12-15', time: '10:15' },
-  { id: 'tx3', type: 'expense', amount: 6, category: '交通出行', note: '地铁 · 通勤', date: '2026-12-15', time: '08:30' },
-  { id: 'tx4', type: 'expense', amount: 68, category: '休闲娱乐', note: '电影票', date: '2026-12-14', time: '20:18' },
-  { id: 'tx5', type: 'income', amount: 8600, category: '工资收入', note: '工资到账', date: '2026-12-10', time: '09:00' },
-];
+export const INITIAL_LEDGER: LedgerEntry[] = [];
 
-export const INITIAL_SLEEP_RECORDS: SleepRecord[] = [
-  {
-    id: 'sl1',
-    date: '2026-12-15',
-    bedTime: '23:35',
-    wakeTime: '07:20',
-    inBedMinutes: 465,
-    asleepMinutes: 432,
-    deepMinutes: 98,
-    remMinutes: 92,
-    awakeCount: 1,
-    score: 88,
-    source: 'apple-shortcut',
-    summary: '睡眠效率 93%，深睡充足，今天状态很棒！',
-  },
-  {
-    id: 'sl2',
-    date: '2026-12-14',
-    bedTime: '00:25',
-    wakeTime: '07:30',
-    inBedMinutes: 425,
-    asleepMinutes: 376,
-    deepMinutes: 74,
-    remMinutes: 78,
-    awakeCount: 2,
-    score: 76,
-    source: 'apple-screenshot',
-    summary: '入睡偏晚，深睡略少，建议今晚 23:30 前躺下~',
-  },
-  {
-    id: 'sl3',
-    date: '2026-12-13',
-    bedTime: '23:15',
-    wakeTime: '07:15',
-    inBedMinutes: 480,
-    asleepMinutes: 452,
-    deepMinutes: 110,
-    remMinutes: 98,
-    awakeCount: 0,
-    score: 94,
-    source: 'apple-health',
-    summary: '黄金 7.5 小时高质量连续睡眠！',
-  },
-];
+export const INITIAL_SLEEP_RECORDS: SleepRecord[] = [];
 
-export const INITIAL_STEPS_RECORDS: DailyStepsRecord[] = [
-  { date: '2026-12-15', steps: 6840, distanceKm: 4.82, activeKcal: 215, source: 'apple-health' },
-  { date: '2026-12-14', steps: 9120, distanceKm: 6.45, activeKcal: 298, source: 'apple-health' },
-  { date: '2026-12-13', steps: 7650, distanceKm: 5.38, activeKcal: 244, source: 'apple-health' },
-  { date: '2026-12-12', steps: 5420, distanceKm: 3.79, activeKcal: 172, source: 'apple-health' },
-  { date: '2026-12-11', steps: 8390, distanceKm: 5.91, activeKcal: 268, source: 'apple-health' },
-  { date: '2026-12-10', steps: 6180, distanceKm: 4.35, activeKcal: 196, source: 'apple-health' },
-  { date: '2026-12-09', steps: 10240, distanceKm: 7.21, activeKcal: 334, source: 'apple-health' },
-];
+export const INITIAL_STEPS_RECORDS: DailyStepsRecord[] = [];
 
-export const INITIAL_TODOS: TodoItem[] = [
-  { id: 'td1', title: '练 15 分钟古典舞山膀与沉肩', done: false, priority: '高', tag: '练舞', dueTime: '20:00', createdAt: '2026-12-15' },
-  { id: 'td2', title: '14:00 前喝完今天的冰拿铁', done: true, priority: '中', tag: '日常', dueTime: '14:00', createdAt: '2026-12-15' },
-  { id: 'td3', title: '上传本周支付截图核对记账分类', done: false, priority: '中', tag: '省钱', dueTime: '21:30', createdAt: '2026-12-15' },
-  { id: 'td4', title: '23:30 准时放下手机准备睡觉', done: false, priority: '高', tag: '日常', dueTime: '23:30', createdAt: '2026-12-15' },
-];
+export const INITIAL_TODOS: TodoItem[] = [];
 
 export const INITIAL_PROFILE: UserProfile = {
-  name: '喵喵少女',
-  petName: '大肥鱼喵',
-  memberId: '20261020',
-  joinedDays: 56,
-  riceBowls: 18,
-  tokensUsed: 1240,
+  name: '贝和团主人',
+  petName: '贝和团',
+  memberId: '20261216',
+  joinedDays: 1,
+  riceBowls: 0,
+  tokensUsed: 0,
   dailySleepGoal: 8,
   dailyCoffeeLimit: 2,
   monthlyBudget: 6000,
   theme: 'sakura',
 };
 
-export const INITIAL_AI_CONFIG: AiConfig = {
-  provider: 'demo',
-  apiKey: '',
-  baseUrl: 'https://api.deepseek.com/v1',
-  model: 'deepseek-chat',
-};
+export const BUILTIN_DEEPSEEK_KEY = String(import.meta.env.VITE_DEFAULT_AI_KEY || '').trim();
+
+export const INITIAL_AI_CONFIG: AiConfig = BUILTIN_DEEPSEEK_KEY
+  ? {
+      provider: 'deepseek',
+      apiKey: BUILTIN_DEEPSEEK_KEY,
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-flash',
+    }
+  : {
+      provider: 'demo',
+      apiKey: '',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-flash',
+    };
 
 export const PROVIDER_OPTIONS = [
   { id: 'demo', label: '本地体验模式（免 Key 直接玩）', baseUrl: '', defaultModel: '' },
-  { id: 'deepseek', label: 'DeepSeek 官方（免 VPN 直连）', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
+  { id: 'deepseek', label: 'DeepSeek 官方（免 VPN 直连）', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-flash' },
   { id: 'qwen', label: '通义千问 · 阿里云百炼（免 VPN）', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', defaultModel: 'qwen-plus' },
   { id: 'kimi', label: 'Kimi · 月之暗面（免 VPN）', baseUrl: 'https://api.moonshot.cn/v1', defaultModel: 'moonshot-v1-8k' },
   { id: 'zhipu', label: '智谱 GLM（免 VPN）', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', defaultModel: 'glm-4-flash' },
