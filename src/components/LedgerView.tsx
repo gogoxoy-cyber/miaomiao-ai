@@ -149,6 +149,25 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             model: aiConfig.model,
           }),
         });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.status === 404 || !contentType.includes('application/json')) {
+          setDrafts((prev) => [
+            ...prev,
+            {
+              id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              previewUrl: dataUrl,
+              type: 'expense',
+              amount: '',
+              category: '其他',
+              note: file.name.replace(/\.[^.]+$/, '').slice(0, 20) || '截图账单',
+              date: new Date().toISOString().slice(0, 10),
+              time: new Date().toTimeString().slice(0, 5),
+              reason: '手机独立版已加载截图预览，请核对金额与分类后确认入账',
+              ocrLines: [],
+            },
+          ]);
+          continue;
+        }
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || '识别失败');
         const d = data.draft;

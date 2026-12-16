@@ -85,9 +85,37 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
           model: aiConfig.model,
         }),
       });
-      const data = await res.json();
-      if (Array.isArray(data.findings)) setFindings(data.findings);
-      if (data.advice) setAdvice(data.advice);
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (Array.isArray(data.findings)) setFindings(data.findings);
+        if (data.advice) setAdvice(data.advice);
+        return;
+      }
+      // Fallback for iOS standalone app (no /api/analyze-report server)
+      const avgSleep =
+        sleepRecords.length > 0
+          ? Math.round(sleepRecords.slice(0, 7).reduce((s, r) => s + r.score, 0) / Math.min(7, sleepRecords.length))
+          : 85;
+      const avgSteps =
+        stepsRecords.length > 0
+          ? Math.round(stepsRecords.slice(0, 7).reduce((s, r) => s + r.steps, 0) / Math.min(7, stepsRecords.length))
+          : 0;
+      const danceCount = workoutRecords.length;
+      setFindings([
+        `近 7 天平均睡眠评分 ${avgSleep} 分，坚持规律入睡有助于提升深睡占比。`,
+        avgSteps > 0
+          ? `近 7 天日均步行 ${avgSteps.toLocaleString()} 步，累计完成 ${danceCount} 次舞蹈训练。`
+          : `累计完成 ${danceCount} 次舞蹈训练，同步 Apple 健康后可结合每日步数综合分析。`,
+        `已为你记住 ${memories.length} 条偏好与习惯，继续记录可以让周报分析更精准。`,
+      ]);
+      setAdvice(
+        avgSleep >= 85
+          ? '本周整体节奏很棒！保持 15:00 前喝咖啡，睡前 30 分钟放下手机效果更佳~'
+          : '本周睡眠略有波动，建议今晚提前半小时休息，配合轻度拉伸放松身心~'
+      );
+    } catch {
+      // Keep current findings intact on unexpected error
     } finally {
       setLoadingAi(false);
     }

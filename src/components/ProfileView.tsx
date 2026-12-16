@@ -6,15 +6,12 @@ import {
   Calendar,
   CheckSquare,
   ChevronRight,
-  Cpu,
   Download,
   FlaskConical,
   HelpCircle,
   Moon,
   Palette,
   Pencil,
-  ShieldCheck,
-  Smartphone,
   Sparkles,
   Wallet,
 } from 'lucide-react';
@@ -108,10 +105,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setShowAiModal(false);
   };
 
-  const isLive = aiConfig.provider !== 'demo' && (Boolean(aiConfig.apiKey) || aiConfig.provider === 'custom');
-  const currentProviderLabel =
-    PROVIDER_OPTIONS.find((p) => p.id === aiConfig.provider)?.label.split('（')[0] || '本地体验模式';
-
   const tools = [
     { icon: <Wallet className="w-5 h-5 text-[#D98218]" />, label: '记账本', onClick: onOpenLedger },
     { icon: <Activity className="w-5 h-5 text-[#F45D7D]" />, label: '古典&女团舞', onClick: onOpenDance },
@@ -119,8 +112,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     { icon: <Moon className="w-5 h-5 text-[#8B6CE8]" />, label: '睡眠评分', onClick: onOpenSleep },
     { icon: <Sparkles className="w-5 h-5 text-[#F45D7D]" />, label: '护理图文馆', onClick: onOpenCare },
     { icon: <Calendar className="w-5 h-5 text-[#F45D7D]" />, label: '周报报告', onClick: onOpenReport },
-    { icon: <Cpu className="w-5 h-5 text-[#5698F5]" />, label: '直连AI', onClick: () => setShowAiModal(true) },
-    { icon: <Smartphone className="w-5 h-5 text-[#F28C48]" />, label: '装到iPhone', onClick: () => setShowPwaModal(true) },
   ];
 
   const badges = [
@@ -192,29 +183,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </div>
 
-      {/* Direct AI Engine Banner (like the dark gold VIP card in mockup) */}
-      <div className="rounded-2xl p-4 bg-gradient-to-r from-[#2D2A3A] via-[#3A3548] to-[#262332] text-white flex items-center justify-between shadow-md">
-        <div className="space-y-1">
-          <div className="flex items-center gap-1.5 text-sm font-bold text-[#FCE3A6]">
-            <ShieldCheck className="w-4 h-4" />
-            直连 AI 引擎 · 免 VPN 模式
-          </div>
-          <p className="text-[11px] text-white/75">
-            当前：{currentProviderLabel} {isLive ? `(${aiConfig.model})` : '· 可随时填 Key 升级'}
-          </p>
-        </div>
-        <button
-          onClick={() => setShowAiModal(true)}
-          className="px-3.5 py-1.5 rounded-full bg-gradient-to-r from-[#F9D98C] to-[#F3B95F] text-[#3B2A14] text-xs font-bold shrink-0 active:scale-95 transition"
-        >
-          配置接口
-        </button>
-      </div>
-
-      {/* My Tools 4x2 Grid */}
+      {/* My Tools 3x2 Grid */}
       <div className="soft-card p-4 space-y-3">
         <h2 className="text-sm font-bold text-[#3A2E33]">我的工具</h2>
-        <div className="grid grid-cols-4 gap-y-4 gap-x-2">
+        <div className="grid grid-cols-3 gap-y-4 gap-x-2">
           {tools.map((t) => (
             <button
               key={t.label}
