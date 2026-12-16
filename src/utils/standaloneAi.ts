@@ -1,4 +1,111 @@
-import { AiConfig, LedgerCategory, MealType, MemoryCategory, MemoryItem, TodoPriority, TodoTag } from '../types';
+import { AiConfig, LedgerCategory, MealType, MemoryCategory, MemoryItem, TodoPriority, TodoTag, WebSearchSource } from '../types';
+
+const WEB_SEARCH_ENDPOINT = 'https://beihetuan.47-86-231-134.sslip.io/api/web-search';
+
+function formatLocalDateTime(): string {
+  const now = new Date();
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${d} ${hh}:${mm} ${weekdays[now.getDay()]}`;
+}
+
+function shouldRunWebSearch(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length < 2) return false;
+  // Explicit search/live-info keywords always trigger web search
+  if (/联网|搜索|搜一下|查一下|帮我查|查下|最新|今天|今日|明天|现在|实时|新闻|热搜|天气|气温|下雨|汇率|金价|股价|价格|多少钱|门票|演唱会|攻略|推荐|排行|对比|哪里|怎么买|几点|上映|比赛|比分|百科|官网|地址|电话|是什么|怎么样|为什么|怎么|吗[？?]?$|[？?]/.test(t)) {
+    return true;
+  }
+  // Skip web search for pure casual greetings or pure local todo/ledger/memory commands
+  if (/^(你好|您好|哈喽|嗨|在吗|早安|晚安|谢谢|感谢|哈哈+|抱抱|摸摸|亲亲|拜拜|好的|收到|嗯嗯)[！!。.~～]*$/i.test(t)) {
+    return false;
+  }
+  if (/^(请|帮我)?(加个|加一个|添加|记一笔|提醒我|记住我)/.test(t) && !/查|搜|天气|新闻|价格|最新/.test(t)) {
+    return false;
+  }
+  // General informational queries >= 5 chars also benefit from web search when toggle is ON
+  return t.length >= 5;
+}
+
+interface LiveWebSearchResponse {
+  ok?: boolean;
+  nowBeijing?: string;
+  weather?: {
+    city?: string;
+    region?: string;
+    currentC?: number;
+    feelsLikeC?: number;
+    humidityPct?: number;
+    windKmh?: number;
+    condition?: string;
+    forecast?: Array<{ date: string; cond: string; minC: number; maxC: number; rainPct: number }>;
+  } | null;
+  fx?: {
+    updated?: string;
+    toCNY?: Record<string, number | null>;
+  } | null;
+  results?: Array<{ title?: string; snippet?: string; url?: string; source?: string; date?: string }>;
+}
+
+async function fetchLiveWebSearch(query: string): Promise<{ contextText: string; sources: WebSearchSource[] } | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    const url = `${WEB_SEARCH_ENDPOINT}?q=${encodeURIComponent(query.slice(0, 100))}`;
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = (await res.json()) as LiveWebSearchResponse;
+    if (!data?.ok) return null;
+
+    const lines: string[] = [];
+    if (data.nowBeijing) {
+      lines.push(`当前北京时间：${data.nowBeijing}`);
+    }
+    if (data.weather) {
+      const w = data.weather;
+      const fc = (w.forecast || [])
+        .map((d) => `${d.date} ${d.cond} ${d.minC}~${d.maxC}°C(降水${d.rainPct}%)`)
+        .join('；');
+      lines.push(
+        `【实时天气】${w.city || ''}（${w.region || ''}）：当前 ${w.condition || ''} ${w.currentC}°C（体感 ${w.feelsLikeC}°C），湿度 ${w.humidityPct}%，风速 ${w.windKmh}km/h。未来3天：${fc}`
+      );
+    }
+    if (data.fx?.toCNY) {
+      const fxPairs = Object.entries(data.fx.toCNY)
+        .filter(([, v]) => typeof v === 'number')
+        .map(([k, v]) => `${k}=${v}元`)
+        .join('，');
+      lines.push(`【实时汇率（兑人民币，更新 ${data.fx.updated || '今日'}）】${fxPairs}`);
+    }
+
+    const sources: WebSearchSource[] = [];
+    const results = Array.isArray(data.results) ? data.results.slice(0, 6) : [];
+    if (results.length > 0) {
+      lines.push('【实时联网搜索结果】');
+      results.forEach((r, idx) => {
+        const title = String(r.title || '').trim();
+        const snippet = String(r.snippet || '').trim();
+        const link = String(r.url || '').trim();
+        if (title) {
+          lines.push(`${idx + 1}. ${title}${r.date ? ` (${r.date})` : ''}\n   摘要：${snippet}`);
+          if (link) {
+            sources.push({ title, url: link, source: r.source });
+          }
+        }
+      });
+    }
+
+    if (lines.length === 0) return null;
+    return { contextText: lines.join('\n'), sources: sources.slice(0, 5) };
+  } catch {
+    return null;
+  }
+}
 
 export function isNativeFileBundle() {
   if (typeof window === 'undefined') return false;
@@ -619,12 +726,14 @@ export async function sendChatSmart(params: {
   memories: MemoryItem[];
   petName: string;
   userName: string;
+  webSearchEnabled?: boolean;
 }) {
   const lastUser = [...params.messages].reverse().find((m) => m.role === 'user');
   const lastText = lastUser?.content || '';
   const hasAnyImage = params.messages.some((m) => Array.isArray(m.images) && m.images.length > 0);
+  const wantWebSearch = params.webSearchEnabled !== false && shouldRunWebSearch(lastText);
 
-  if (!isNativeFileBundle() && !hasAnyImage) {
+  if (!isNativeFileBundle() && !hasAnyImage && !wantWebSearch) {
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
@@ -651,10 +760,15 @@ export async function sendChatSmart(params: {
     }
   }
 
-  // Direct OpenAI-compatible API call (DeepSeek-V4.1-Flash vision + fast non-thinking mode, no VPN needed!)
+  // Direct OpenAI-compatible API call (DeepSeek-V4.1-Flash vision + live web search + fast non-thinking mode!)
   const apiKey = cleanAsciiToken(params.aiConfig.apiKey);
   const baseUrl = cleanBaseUrl(params.aiConfig.baseUrl);
   const model = resolveVisionModel(baseUrl, params.aiConfig.model);
+
+  let liveSearch: { contextText: string; sources: WebSearchSource[] } | null = null;
+  if (wantWebSearch && params.aiConfig.provider !== 'demo' && apiKey && baseUrl) {
+    liveSearch = await fetchLiveWebSearch(lastText);
+  }
 
   if (params.aiConfig.provider !== 'demo' && apiKey && baseUrl) {
     try {
@@ -690,18 +804,23 @@ export async function sendChatSmart(params: {
         };
       });
 
-      const systemPrompt = `你是住在 iPhone 里的温柔聪明 AI 伴侣「${params.petName}」，主人是「${params.userName}」。
+      const webBlock = liveSearch
+        ? `\n\n【重要：你已具备实时联网搜索能力】以下是刚刚实时从互联网检索到的最新资料，请直接结合这些最新事实与数据准确回答用户，严禁回答「我无法联网」或「无法获取实时信息」：\n${liveSearch.contextText}`
+        : '';
+
+      const systemPrompt = `你是住在 iPhone 里的温柔聪明 AI 伴侣「${params.petName}」，主人是「${params.userName}」。当前本地时间：${formatLocalDateTime()}。
 你具备：
-1. 直接看懂用户发来的图片（美食、穿搭、小票、日程截图等）并给出实用贴心的回复。
-2. 帮用户把事项直接添加到「我的待办事项」、记账到「记账本」、记录饮食到「营养记录」、保存重要偏好到「记忆中心」。
+1. 实时联网搜索能力（可查今天最新天气、实时新闻、汇率、价格、攻略与百科）。
+2. 直接看懂用户发来的图片（美食、穿搭、小票、日程截图等）并给出实用贴心的回复。
+3. 帮用户把事项直接添加到「我的待办事项」、记账到「记账本」、记录饮食到「营养记录」、保存重要偏好到「记忆中心」。
 
 规则：
-- 回复温柔简洁自然（平时 120 字内即可，看图详解可适当展开）。
+- 回复温柔简洁自然、重点清晰（普通对话 150 字内，联网检索或看图详解可适当展开分点说明）。
 - **当用户明确让你加待办、提醒某事、或把截图里的事项加入待办时**（或让你记账、记饮食营养、记住某件事时），先正常用自然中文回复确认已加好，然后在回复最末尾另起一行附加一段隐藏动作标记（只包含本次需要执行的字段）：
 [[ACTIONS]]{"todos":[{"title":"具体事项","priority":"高|中|低","tag":"日常|工作|练舞|省钱","dueTime":"HH:MM或空"}],"ledger":[{"type":"expense|income","amount":数字,"category":"餐饮美食|交通出行|日用购物|休闲娱乐|健康医疗|工资收入|其他","note":"简短备注"}],"nutrition":[{"mealType":"早餐|午餐|晚餐|加餐","foodName":"餐食总称","detectedItems":["食材1","食材2"],"nutrients":["优质蛋白","维生素C等"],"calories":整数,"protein":整数,"carbs":整数,"fat":整数,"fiber":整数,"aiTip":"营养简评"}],"memories":[{"category":"preference|habit|state|event","content":"记忆内容"}]}[[/ACTIONS]]
 - 如果只是普通聊天不需要添加任何待办/账单/营养/记忆，就**不要**输出 [[ACTIONS]]。
 已知记忆：
-${memSummary || '暂无'}`;
+${memSummary || '暂无'}${webBlock}`;
 
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
@@ -714,7 +833,7 @@ ${memSummary || '暂无'}`;
           ...deepSeekFastExtras(baseUrl, model),
           messages: [{ role: 'system', content: systemPrompt }, ...apiMessages],
           temperature: 0.65,
-          max_tokens: 800,
+          max_tokens: 900,
         }),
       });
       if (res.ok) {
@@ -806,6 +925,7 @@ ${memSummary || '暂无'}`;
           nutritionEntries: aiNutrition,
           extractedMemories: aiMemories.length > 0 ? aiMemories : local.extractedMemories,
           labUpdates: local.labUpdates,
+          webSources: liveSearch?.sources || [],
         };
       }
     } catch {
@@ -817,8 +937,12 @@ ${memSummary || '暂无'}`;
     return {
       ...localClientChat(lastText, params.memories, params.petName),
       reply: '已收到图片，请先开启 DeepSeek 接口后即可直接识图回复哦~',
+      webSources: [] as WebSearchSource[],
     };
   }
 
-  return localClientChat(lastText, params.memories, params.petName);
+  return {
+    ...localClientChat(lastText, params.memories, params.petName),
+    webSources: [] as WebSearchSource[],
+  };
 }
