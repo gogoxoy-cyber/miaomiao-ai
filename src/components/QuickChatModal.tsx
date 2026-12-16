@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronRight,
+  Globe,
   History,
   ImagePlus,
   MessageSquarePlus,
@@ -20,6 +21,8 @@ interface QuickChatModalProps {
   petName: string;
   aiConfig: AiConfig;
   isSending: boolean;
+  webSearchEnabled: boolean;
+  onToggleWebSearch: () => void;
   sessions: ChatSession[];
   activeSessionId: string;
   onSelectSession: (id: string) => void;
@@ -33,16 +36,18 @@ interface QuickChatModalProps {
 }
 
 const STARTER_CHIPS = [
+  '查一下今天北京天气和穿搭建议',
   '帮我加个明天晚上8点练古典舞的待办',
+  '今天最新的美元汇率是多少？',
   '帮我记一笔刚买咖啡花了28元',
-  '帮我分析一下今天怎么吃更健康',
-  '提醒我睡前半小时放下手机',
 ];
 
 export const QuickChatModal: React.FC<QuickChatModalProps> = ({
   petName,
   aiConfig,
   isSending,
+  webSearchEnabled,
+  onToggleWebSearch,
   sessions,
   activeSessionId,
   onSelectSession,
@@ -60,6 +65,7 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
   const [listening, setListening] = useState(false);
   const [showSessions, setShowSessions] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
+  const [expandedSourcesMsgId, setExpandedSourcesMsgId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -152,7 +158,11 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
                 <Sparkles className="w-3.5 h-3.5 text-[#F45D7D] shrink-0" />
               </div>
               <p className="text-[10px] text-[#8E7F85] truncate">
-                {isLive ? 'DeepSeek Flash 看图极速 · 支持发图/加待办' : '本地模式 · 支持加待办与记账'}
+                {isLive
+                  ? webSearchEnabled
+                    ? 'DeepSeek Flash · 实时联网 + 看图极速'
+                    : 'DeepSeek Flash · 看图极速（联网已关）'
+                  : '本地模式 · 支持加待办与记账'}
               </p>
             </div>
           </div>
@@ -370,6 +380,42 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
                   </div>
                 )}
 
+              {/* Collapsible Live Web Search Sources */}
+              {msg.role === 'assistant' && msg.webSources && msg.webSources.length > 0 && (
+                <div className="mt-1.5 max-w-[86%]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedSourcesMsgId((prev) => (prev === msg.id ? null : msg.id))
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#EEF7FF] border border-sky-200/70 text-[10px] font-semibold text-[#0E74B8]"
+                  >
+                    <Globe className="w-3 h-3" />
+                    已联网检索 {msg.webSources.length} 条实时资料
+                    <ChevronRight
+                      className={`w-3 h-3 transition-transform ${
+                        expandedSourcesMsgId === msg.id ? 'rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+                  {expandedSourcesMsgId === msg.id && (
+                    <div className="mt-1.5 rounded-2xl bg-white/95 border border-sky-100 p-2.5 space-y-1.5 shadow-xs">
+                      {msg.webSources.map((src, i) => (
+                        <a
+                          key={i}
+                          href={src.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block text-[11px] text-[#0E74B8] hover:underline truncate"
+                        >
+                          {i + 1}. {src.title}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-center gap-2 mt-1 px-1">
                 <span className="text-[10px] text-[#B0A1A7]">{msg.timestamp}</span>
                 {msg.extractedCount && msg.extractedCount > 0 ? (
@@ -384,8 +430,17 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
           {isSending && (
             <div className="flex items-start">
               <div className="bg-white text-[#8E7F85] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs border border-pink-100 shadow-xs flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-[#F45D7D] animate-spin" />
-                {petName} 正在极速思考中...
+                {webSearchEnabled ? (
+                  <>
+                    <Globe className="w-3.5 h-3.5 text-[#0E8AD0] animate-spin" />
+                    {petName} 正在实时联网搜索并思考...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5 text-[#F45D7D] animate-spin" />
+                    {petName} 正在极速思考中...
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -413,7 +468,26 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
         </div>
 
         {/* Bottom Input Dock */}
-        <div className="bg-white/95 backdrop-blur-md border-t border-pink-100 px-3 pt-2.5 pb-safe shrink-0 space-y-2">
+        <div className="bg-white/95 backdrop-blur-md border-t border-pink-100 px-3 pt-2 pb-safe shrink-0 space-y-2">
+          {/* Web Search Status & Toggle Strip */}
+          <div className="flex items-center justify-between px-0.5">
+            <button
+              type="button"
+              onClick={onToggleWebSearch}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition ${
+                webSearchEnabled
+                  ? 'bg-[#EAF6FF] border-[#7CC4FA] text-[#0B74B8]'
+                  : 'bg-[#F5F3F4] border-gray-200 text-[#8E7F85]'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              {webSearchEnabled ? '联网搜索已开启 ✓' : '联网搜索已关闭'}
+            </button>
+            <span className="text-[10px] text-[#9A8990]">
+              支持查实时天气 · 新闻 · 汇率 · 识图 · 加待办
+            </span>
+          </div>
+
           {/* Pending Image Previews */}
           {pendingImages.length > 0 && (
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
