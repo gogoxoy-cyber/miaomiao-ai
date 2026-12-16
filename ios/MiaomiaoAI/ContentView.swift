@@ -11,6 +11,8 @@ struct ContentView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        config.allowsAirPlayForMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(context.coordinator, name: "appleHealth")
         config.userContentController.add(context.coordinator, name: "saveMedia")
@@ -82,12 +84,52 @@ struct ContentView: UIViewRepresentable {
         }
 
         private func handleSaveMedia(_ body: Any) {
-            guard let dict = body as? [String: Any],
-                  let relPath = dict["path"] as? String else {
+            guard let dict = body as? [String: Any] else {
                 notifySaveMedia(ok: false, message: "未能识别视频文件路径")
                 return
             }
-            let cleaned = relPath
+
+            let rawPath = (dict["url"] as? String) ?? (dict["path"] as? String) ?? ""
+            guard !rawPath.isEmpty else {
+                notifySaveMedia(ok: false, message: "未能识别视频文件路径")
+                return
+            }
+
+            if rawPath.hasPrefix("http://") || rawPath.hasPrefix("https://"),
+               let remoteURL = URL(string: rawPath) {
+                notifySaveMedia(ok: true, message: "正在下载高清真人视频到相册，请稍候...")
+                let task = URLSession.shared.downloadTask(with: remoteURL) { tempLocation, response, error in
+                    if let error = error {
+                        DispatchQueue.main.async {
+                            self.notifySaveMedia(ok: false, message: "视频下载失败：\(error.localizedDescription)")
+                        }
+                        return
+                    }
+                    guard let tempLocation = tempLocation else {
+                        DispatchQueue.main.async {
+                            self.notifySaveMedia(ok: false, message: "视频下载结果为空")
+                        }
+                        return
+                    }
+                    let tempDir = FileManager.default.temporaryDirectory
+                    let destURL = tempDir.appendingPathComponent("beihetuan-\(UUID().uuidString).mp4")
+                    do {
+                        if FileManager.default.fileExists(atPath: destURL.path) {
+                            try FileManager.default.removeItem(at: destURL)
+                        }
+                        try FileManager.default.copyItem(at: tempLocation, to: destURL)
+                        self.saveVideoToPhotos(videoURL: destURL, cleanupAfter: true)
+                    } catch {
+                        DispatchQueue.main.async {
+                            self.notifySaveMedia(ok: false, message: "临时视频处理失败：\(error.localizedDescription)")
+                        }
+                    }
+                }
+                task.resume()
+                return
+            }
+
+            let cleaned = rawPath
                 .replacingOccurrences(of: "./", with: "")
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             guard let root = Bundle.main.resourceURL?.appendingPathComponent("WebDist", isDirectory: true) else {
@@ -99,14 +141,23 @@ struct ContentView: UIViewRepresentable {
                 notifySaveMedia(ok: false, message: "内置示范视频不存在：\(cleaned)")
                 return
             }
+            saveVideoToPhotos(videoURL: videoURL, cleanupAfter: false)
+        }
 
+        private func saveVideoToPhotos(videoURL: URL, cleanupAfter: Bool) {
+            let finishCleanup = {
+                if cleanupAfter {
+                    try? FileManager.default.removeItem(at: videoURL)
+                }
+            }
             let saveBlock = {
                 PHPhotoLibrary.shared().performChanges({
                     PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: videoURL)
                 }) { success, error in
                     DispatchQueue.main.async {
                         if success {
-                            self.notifySaveMedia(ok: true, message: "高清跳舞视频已保存到 iPhone 相册 ✓")
+                            self.notifySaveMedia(ok: true, message: "高清真人舞蹈视频已保存到 iPhone 相册 ✓")
+                            finishCleanup()
                         } else {
                             self.presentShareSheet(for: videoURL)
                             if let error = error {

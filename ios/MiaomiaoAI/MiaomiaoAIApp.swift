@@ -1,8 +1,13 @@
 import SwiftUI
+import AVFoundation
 
 @main
 struct MiaomiaoAIApp: App {
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        Self.configureAudioSession()
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -11,8 +16,19 @@ struct MiaomiaoAIApp: App {
         }
         .onChange(of: scenePhase) { newPhase in
             if newPhase == .active {
+                Self.configureAudioSession()
                 LocalWebServer.shared.ensureRunning()
             }
+        }
+    }
+
+    private static func configureAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+            try session.setActive(true)
+        } catch {
+            // Best-effort playback audio configuration
         }
     }
 }
