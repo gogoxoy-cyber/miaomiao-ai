@@ -1,7 +1,12 @@
 import { AiConfig, LedgerCategory, MemoryCategory, MemoryItem, TodoPriority, TodoTag } from '../types';
 
 export function isNativeFileBundle() {
-  return typeof window !== 'undefined' && window.location.protocol === 'file:';
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as { webkit?: { messageHandlers?: Record<string, unknown> } };
+  return (
+    window.location.protocol === 'file:' ||
+    Boolean(w.webkit?.messageHandlers?.appleHealth || w.webkit?.messageHandlers?.saveMedia)
+  );
 }
 
 export function computeSleepScoreClient({
@@ -109,23 +114,40 @@ export async function sendChatSmart(params: {
   const lastText = [...params.messages].reverse().find((m) => m.role === 'user')?.content || '';
 
   if (!isNativeFileBundle()) {
-    const res = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        messages: params.messages,
-        provider: params.aiConfig.provider,
-        apiKey: params.aiConfig.apiKey,
-        baseUrl: params.aiConfig.baseUrl,
-        model: params.aiConfig.model,
-        memories: params.memories,
-        petName: params.petName,
-        userName: params.userName,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '请求失败');
-    return data;
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: params.messages,
+          provider: params.aiConfig.provider,
+          apiKey: params.aiConfig.apiKey,
+          baseUrl: params.aiConfig.baseUrl,
+          model: params.aiConfig.model,
+          memories: params.memories,
+          petName: params.petName,
+          userName: params.userName,
+        }),
+      });
+      if (res.ok) {
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          return await res.json();
+        }
+      }
+      if (res.status !== 404) {
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const data = await res.json();
+          throw new Error(data.error || '请求失败');
+        }
+      }
+    } catch (err) {
+      // Fall through cleanly when running without local Node backend (e.g., iOS LocalWebServer / static bundle)
+      if (err instanceof Error && err.message !== 'Failed to fetch' && !/JSON|Unexpected token/i.test(err.message)) {
+        // Still allow fallback to direct API / local client mode
+      }
+    }
   }
 
   // Standalone TestFlight iOS App mode (file://)
