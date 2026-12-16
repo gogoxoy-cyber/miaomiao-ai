@@ -28,6 +28,12 @@ export interface LabExperiment {
   metricLabel: string;
 }
 
+export interface WebSearchSource {
+  title: string;
+  url: string;
+  source?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -38,6 +44,7 @@ export interface ChatMessage {
   addedTodos?: string[];
   addedLedger?: string[];
   addedNutrition?: string[];
+  webSources?: WebSearchSource[];
 }
 
 export interface ChatSession {

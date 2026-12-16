@@ -188,6 +188,7 @@ export function App() {
   const [profile, setProfile] = usePersistedState<UserProfile>('mm_profile_v1', INITIAL_PROFILE);
   const [aiConfig, setAiConfig] = usePersistedState<AiConfig>('mm_ai_config_v1', INITIAL_AI_CONFIG);
   const [clickFxEnabled, setClickFxEnabled] = usePersistedState<boolean>('mm_click_fx_v1', true);
+  const [webSearchEnabled, setWebSearchEnabled] = usePersistedState<boolean>('mm_web_search_v1', true);
 
   // Quota-safe persistence for multi-session chats (strips old heavy images if storage approaches limit)
   useEffect(() => {
@@ -459,6 +460,7 @@ export function App() {
         memories,
         petName: profile.petName,
         userName: profile.name,
+        webSearchEnabled,
       });
 
       const extractedList: Array<{ category: MemoryCategory; content: string }> = Array.isArray(
@@ -597,6 +599,8 @@ export function App() {
           extractedNutrition.length > 0
             ? extractedNutrition.map((n) => `${n.foodName}(${n.calories}kcal)`)
             : undefined,
+        webSources:
+          Array.isArray(data.webSources) && data.webSources.length > 0 ? data.webSources : undefined,
       };
       setChatSessions((prev) =>
         prev.map((s) =>
@@ -908,12 +912,20 @@ export function App() {
           />
         )}
 
-        {/* Center Mascot Full AI Chat (Vision + Multi-Session + Auto Todos/Nutrition/Ledger) */}
+        {/* Center Mascot Full AI Chat (Vision + Live Web Search + Multi-Session + Auto Todos/Nutrition/Ledger) */}
         {showQuickChat && (
           <QuickChatModal
             petName={profile.petName}
             aiConfig={aiConfig}
             isSending={isSending}
+            webSearchEnabled={webSearchEnabled}
+            onToggleWebSearch={() => {
+              setWebSearchEnabled((v) => {
+                const next = !v;
+                pushToast(next ? 'AI 实时联网搜索已开启 🌐' : 'AI 联网搜索已关闭');
+                return next;
+              });
+            }}
             sessions={chatSessions}
             activeSessionId={currentChatSession?.id || activeChatId}
             onSelectSession={(id) => setActiveChatId(id)}
