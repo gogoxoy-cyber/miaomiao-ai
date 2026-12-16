@@ -89,17 +89,6 @@ struct ContentView: UIViewRepresentable {
             }
         }
 
-        @available(iOS 15.0, *)
-        func webView(
-            _ webView: WKWebView,
-            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
-            initiatedByFrame frame: WKFrameInfo,
-            type: WKMediaCaptureType,
-            decisionHandler: @escaping (WKPermissionDecision) -> Void
-        ) {
-            decisionHandler(.grant)
-        }
-
         private func handleSaveMedia(_ body: Any) {
             guard let dict = body as? [String: Any] else {
                 notifySaveMedia(ok: false, message: "未能识别视频文件路径")
