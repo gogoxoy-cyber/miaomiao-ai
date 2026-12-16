@@ -49,6 +49,7 @@ import { SleepHealthView } from './components/SleepHealthView';
 import { TodoView } from './components/TodoView';
 import { WeeklyReportView } from './components/WeeklyReportView';
 import { QuickChatModal } from './components/QuickChatModal';
+import { CallExecutedActions, CallTurnLog, VoiceVideoCallView } from './components/VoiceVideoCallView';
 import { ClickEffectsLayer } from './components/ClickEffectsLayer';
 import { sendChatSmart } from './utils/standaloneAi';
 
@@ -129,6 +130,7 @@ export function App() {
   const [showCare, setShowCare] = useState(false);
   const [showNutrition, setShowNutrition] = useState(false);
   const [showQuickChat, setShowQuickChat] = useState(false);
+  const [callMode, setCallMode] = useState<null | 'voice' | 'video'>(null);
   const [showAiModal, setShowAiModal] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -646,6 +648,134 @@ export function App() {
     }
   };
 
+  // Build live personal App context snapshot so Voice & Video Call truly knows your real data!
+  const buildPersonalCallContext = () => {
+    const todayDate = new Date().toISOString().slice(0, 10);
+    const curMonth = todayDate.slice(0, 7);
+    const latestSleep = sleepRecords[0];
+    const todaySteps = stepsRecords[0]?.steps ?? 0;
+    const todayMeals = nutritionEntries.filter((n) => n.date === todayDate);
+    const todayKcal = todayMeals.reduce((s, n) => s + n.calories, 0);
+    const todayProtein = todayMeals.reduce((s, n) => s + n.protein, 0);
+    const todayWater = waterLogs.find((w) => w.date === todayDate)?.cups ?? 0;
+    const monthExp = ledgerEntries
+      .filter((e) => e.type === 'expense' && e.date.startsWith(curMonth))
+      .reduce((s, e) => s + e.amount, 0);
+    const budget = Number(profile.monthlyBudget) || 6000;
+    const remainBudget = Math.max(0, budget - monthExp);
+    const openTodos = todos.filter((t) => !t.done).slice(0, 6);
+
+    return [
+      latestSleep
+        ? `最近睡眠(${latestSleep.date})：评分 ${latestSleep.score}分，实际睡 ${Math.floor(latestSleep.asleepMinutes / 60)}小时${latestSleep.asleepMinutes % 60}分，深睡 ${latestSleep.deepMinutes}分钟，REM ${latestSleep.remMinutes}分钟。`
+        : '最近睡眠：暂未同步苹果健康记录。',
+      `今日步数：${todaySteps}步。`,
+      `今日营养：已记 ${todayMeals.length}餐，热量 ${todayKcal}/${nutritionGoals.calories}千卡，蛋白质 ${todayProtein}克，饮水 ${todayWater}/${nutritionGoals.waterCups}杯。`,
+      `本月账本：已支出 ¥${monthExp.toFixed(0)}，本月预算 ¥${budget}，剩余预算 ¥${remainBudget.toFixed(0)}。`,
+      openTodos.length > 0
+        ? `未完成待办(${openTodos.length}项)：${openTodos.map((t) => (t.dueTime ? `${t.dueTime} ${t.title}` : t.title)).join('；')}。`
+        : '未完成待办：暂无。',
+    ].join('\n');
+  };
+
+  const handleCallActions = (actions: CallExecutedActions) => {
+    const now = new Date();
+    const fullDate = now.toISOString().slice(0, 10);
+    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+    if (actions.todos && actions.todos.length > 0) {
+      setTodos((prev) => [
+        ...actions.todos!.map((t, idx) => ({
+          id: `td-call-${Date.now()}-${idx}`,
+          title: t.title,
+          done: false,
+          priority: t.priority || '中',
+          tag: t.tag || '日常',
+          dueTime: t.dueTime,
+          createdAt: fullDate,
+        })),
+        ...prev,
+      ]);
+      pushToast(`通话已加入待办：${actions.todos[0].title} ✅`);
+    }
+
+    if (actions.ledger && actions.ledger.length > 0) {
+      setLedgerEntries((prev) => [
+        ...actions.ledger!.map((item, idx) => ({
+          id: `tx-call-${Date.now()}-${idx}`,
+          type: item.type,
+          amount: Number(item.amount) || 0,
+          category: item.category || '其他',
+          note: item.note || '通话记账',
+          date: fullDate,
+          time: timeStr,
+        })),
+        ...prev,
+      ]);
+      pushToast(`通话已记账：¥${actions.ledger[0].amount} 💰`);
+    }
+
+    if (actions.nutrition && actions.nutrition.length > 0) {
+      setNutritionEntries((prev) => [
+        ...actions.nutrition!.map((n, idx) => ({
+          id: `nut-call-${Date.now()}-${idx}`,
+          date: fullDate,
+          time: timeStr,
+          mealType: n.mealType || '加餐',
+          foodName: n.foodName,
+          detectedItems: n.detectedItems,
+          nutrients: n.nutrients,
+          calories: n.calories || 0,
+          protein: n.protein || 0,
+          carbs: n.carbs || 0,
+          fat: n.fat || 0,
+          fiber: n.fiber || 0,
+          photoUrl: n.photoUrl,
+          aiTip: n.aiTip,
+        })),
+        ...prev,
+      ]);
+      pushToast(`通话已记营养：${actions.nutrition[0].foodName} 🥗`);
+    }
+
+    if (actions.memories && actions.memories.length > 0) {
+      setMemories((prev) => {
+        const existing = new Set(prev.map((m) => m.content));
+        const fresh = actions.memories!
+          .filter((m) => m.content && !existing.has(m.content))
+          .map((m, idx) => ({
+            id: `m-call-${Date.now()}-${idx}`,
+            category: m.category,
+            content: m.content,
+            createdAt: fullDate,
+          }));
+        return [...fresh, ...prev];
+      });
+    }
+  };
+
+  const handleSaveCallTranscript = (turns: CallTurnLog[], wasVideo: boolean) => {
+    if (turns.length === 0) return;
+    const now = new Date();
+    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const newSession: ChatSession = {
+      id: `call-${Date.now()}`,
+      title: `${wasVideo ? '📹 视频通话' : '📞 语音通话'} · ${timeStr}`,
+      createdAt: now.toISOString().slice(0, 10),
+      updatedAt: timeStr,
+      messages: turns.map((t, idx) => ({
+        id: `cm-${Date.now()}-${idx}`,
+        role: t.role,
+        content: t.content,
+        images: t.image ? [t.image] : undefined,
+        timestamp: t.timestamp,
+      })),
+    };
+    setChatSessions((prev) => [newSession, ...prev]);
+    setActiveChatId(newSession.id);
+    pushToast('通话记录已自动保存到 AI 聊天历史 ✨');
+  };
+
   return (
     <div className={`min-h-dvh bg-gradient-to-b ${THEME_BG[profile.theme]} flex justify-center`}>
       <ClickEffectsLayer enabled={clickFxEnabled} />
@@ -675,6 +805,8 @@ export function App() {
                 pushToast('投喂成功！白饭 +1 碗 🍚');
               }}
               onOpenQuickChat={() => setShowQuickChat(true)}
+              onOpenVoiceCall={() => setCallMode('voice')}
+              onOpenVideoCall={() => setCallMode('video')}
               onOpenReport={() => setShowReport(true)}
               onOpenLedger={() => setShowLedger(true)}
               onOpenDance={() => setShowDance(true)}
@@ -935,7 +1067,32 @@ export function App() {
             onOpenTodos={() => setShowTodos(true)}
             onOpenLedger={() => setShowLedger(true)}
             onOpenNutrition={() => setShowNutrition(true)}
+            onStartVoiceCall={() => setCallMode('voice')}
+            onStartVideoCall={() => setCallMode('video')}
             onClose={() => setShowQuickChat(false)}
+          />
+        )}
+
+        {/* Full-Screen Doubao-Plus AI Voice & Video Call */}
+        {callMode && (
+          <VoiceVideoCallView
+            initialVideo={callMode === 'video'}
+            petName={profile.petName}
+            userName={profile.name}
+            aiConfig={aiConfig}
+            memories={memories}
+            personalContext={buildPersonalCallContext()}
+            webSearchEnabled={webSearchEnabled}
+            onToggleWebSearch={() => {
+              setWebSearchEnabled((v) => {
+                const next = !v;
+                pushToast(next ? '通话联网搜索已开启 🌐' : '通话联网搜索已关闭');
+                return next;
+              });
+            }}
+            onExecuteActions={handleCallActions}
+            onFinishCall={handleSaveCallTranscript}
+            onClose={() => setCallMode(null)}
           />
         )}
       </div>
