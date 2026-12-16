@@ -16,6 +16,7 @@ struct ContentView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(context.coordinator, name: "appleHealth")
         config.userContentController.add(context.coordinator, name: "saveMedia")
+        config.userContentController.add(context.coordinator, name: "voiceCall")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.uiDelegate = context.coordinator
@@ -80,7 +81,23 @@ struct ContentView: UIViewRepresentable {
 
             if message.name == "saveMedia" {
                 handleSaveMedia(message.body)
+                return
             }
+
+            if message.name == "voiceCall" {
+                NativeVoiceCallManager.shared.handleMessage(message.body, webView: self.webView)
+            }
+        }
+
+        @available(iOS 15.0, *)
+        func webView(
+            _ webView: WKWebView,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            type: WKMediaCaptureType,
+            decisionHandler: @escaping (WKPermissionDecision) -> Void
+        ) {
+            decisionHandler(.grant)
         }
 
         private func handleSaveMedia(_ body: Any) {

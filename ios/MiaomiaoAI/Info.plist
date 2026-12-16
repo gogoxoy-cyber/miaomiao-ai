@@ -41,7 +41,9 @@
   <key>NSCameraUsageDescription</key>
   <string>用于拍照分析每日餐食营养、AI 聊天发图提问，以及古典舞/女团舞 AI 动作识别纠错</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>用于在练习舞蹈录制视频或语音互动时采集音频</string>
+  <string>用于 AI 语音电话、视频电话对话以及舞蹈录制时采集音频</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>用于 AI 语音电话和视频电话时的实时中文语音识别与字幕转写</string>
   <key>NSPhotoLibraryUsageDescription</key>
   <string>用于选择餐食照片分析营养、AI 聊天发图、上传账单/睡眠截图，以及保存练舞视频</string>
   <key>NSPhotoLibraryAddUsageDescription</key>
