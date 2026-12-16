@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -6,17 +6,37 @@ import {
   Camera,
   CameraOff,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   Flame,
+  FlipHorizontal2,
+  FolderPlus,
+  Gauge,
+  Maximize2,
   Music,
+  Pause,
   Play,
+  Repeat,
+  SkipBack,
+  SkipForward,
   Square,
   Upload,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { FilesetResolver, PoseLandmarker, NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { WorkoutRecord } from '../types';
+import {
+  DANCE_CATALOG_URL,
+  DEFAULT_DANCE_CATEGORIES,
+  DEFAULT_DANCE_VIDEOS,
+  DanceCategory,
+  DanceVideoItem,
+  TargetPose,
+  formatDuration,
+} from '../data/danceCatalog';
 
 interface DanceFitnessViewProps {
   records: WorkoutRecord[];
@@ -24,135 +44,56 @@ interface DanceFitnessViewProps {
   onClose: () => void;
 }
 
-type CourseId =
-  | 'classical-shenyun'
-  | 'classical-yunshou'
-  | 'kpop-beat'
-  | 'kpop-chorus'
-  | 'classical-tabu'
-  | 'squat'
-  | 'freestyle';
-
-type TargetPose =
-  | 'shan-bang'
-  | 'tuo-zhang'
-  | 'shun-feng-qi'
-  | 'an-zhang'
-  | 'kpop-frame'
-  | 'kpop-wave-l'
-  | 'kpop-wave-r'
-  | 'squat-down'
-  | 'squat-up'
-  | 'open-chest';
-
 interface PoseCue {
   name: string;
   tip: string;
   targetPose: TargetPose;
 }
 
-interface Course {
-  id: CourseId;
-  title: string;
-  tag: string;
-  kcalPerMin: number;
-  bpm: number;
-  desc: string;
-  cues: PoseCue[];
-}
-
-const COURSES: Course[] = [
-  {
-    id: 'classical-shenyun',
-    title: '🪷 古典舞身韵 · 山膀与托掌',
-    tag: '古典舞入门',
-    kcalPerMin: 5.8,
-    bpm: 68,
-    desc: '重点练习沉肩、含胸拔背、双山膀与单托掌，AI 实时提醒是否耸肩或手肘下塌',
-    cues: [
-      { name: '双山膀', tip: '沉肩垂肘，双臂如抱满月般向两侧撑圆~', targetPose: 'shan-bang' },
-      { name: '左托按掌', tip: '左手弧形托举过眉梢，右手按于右胯旁，头微向右看！', targetPose: 'tuo-zhang' },
-      { name: '顺风旗', tip: '一臂架起在斜上方，另一臂优雅平展，拉长颈肩线条~', targetPose: 'shun-feng-qi' },
-      { name: '正按掌', tip: '气息下沉，双肩放松往下压，立稳身体中轴线！', targetPose: 'an-zhang' },
-    ],
-  },
-  {
-    id: 'classical-yunshou',
-    title: '🎐 古典舞 · 云手与流云袖',
-    tag: '手眼身法',
-    kcalPerMin: 6.2,
-    bpm: 76,
-    desc: '以腰带臂、行云流水的古典舞手位串联，检测左右手臂衔接流畅与对称美感',
-    cues: [
-      { name: '顺风旗左势', tip: '左臂圆润平展，右臂轻盈上托，眼神追随指尖~', targetPose: 'shun-feng-qi' },
-      { name: '双山膀抱圆', tip: '肘部微弯不要夹紧腋下，保持“欲左先右”的韵律', targetPose: 'shan-bang' },
-      { name: '斜托掌', tip: '手腕放松微提，切忌耸肩，呼吸均匀绵长', targetPose: 'tuo-zhang' },
-    ],
-  },
-  {
-    id: 'kpop-beat',
-    title: '💖 女团舞 · 甜酷卡点 8 拍',
-    tag: '女团舞入门',
-    kcalPerMin: 8.2,
-    bpm: 112,
-    desc: '干脆利落的女团手臂卡点与对称框手动作，AI 实时看你的卡点幅度与手臂角度',
-    cues: [
-      { name: '甜酷框手', tip: '双手举至肩前左右对称架起，卡住重拍！', targetPose: 'kpop-frame' },
-      { name: '左臂 Wave', tip: '左臂向侧上方干脆展开，右手收腰卡点！', targetPose: 'kpop-wave-l' },
-      { name: '右臂 Wave', tip: '换右臂快速展开伸直，眼神看镜头自信一点~', targetPose: 'kpop-wave-r' },
-      { name: '双臂比心扩胸', tip: '双臂快速打开收肘，动作要干脆利落不拖泥带水！', targetPose: 'open-chest' },
-    ],
-  },
-  {
-    id: 'kpop-chorus',
-    title: '⚡ 女团舞 · 高燃副歌连跳',
-    tag: '燃脂女团',
-    kcalPerMin: 9.4,
-    bpm: 124,
-    desc: '高燃副歌快节奏连跳，实时检测动作幅度、手臂对称度与燃脂活跃度',
-    cues: [
-      { name: '高举定格', tip: '双手举高做 Ending Pose，核心收紧！', targetPose: 'tuo-zhang' },
-      { name: '副歌左甩臂', tip: '节奏加快！左臂用力打开，带出律动感~', targetPose: 'kpop-wave-l' },
-      { name: '副歌右甩臂', tip: '紧接右臂切换，保持上身稳定不晃！', targetPose: 'kpop-wave-r' },
-      { name: '卡点收尾', tip: '双臂架起定格一秒，帅气完成这一组！', targetPose: 'kpop-frame' },
-    ],
-  },
-  {
-    id: 'classical-tabu',
-    title: '🦢 古典舞 · 踏步蹲与拧倾',
-    tag: '下肢身姿',
-    kcalPerMin: 6.8,
-    bpm: 64,
-    desc: '结合古典舞下沉控制与上身托掌舒展，检测屈膝稳度与上身挺拔度',
-    cues: [
-      { name: '立身起势', tip: '中轴挺拔，双肩下沉，准备踏步下蹲', targetPose: 'an-zhang' },
-      { name: '踏步沉蹲', tip: '膝盖柔和弯曲下沉，上身保持优雅舒展不前趴！', targetPose: 'squat-down' },
-    ],
-  },
-  {
-    id: 'squat',
-    title: '🏋️ 居家标准深蹲',
-    tag: '体能塑形',
-    kcalPerMin: 8.5,
-    bpm: 80,
-    desc: '增强古典舞下盘控制力！实时检测髋膝角度与左右平衡，自动计数',
-    cues: [
-      { name: '站姿准备', tip: '双脚与肩同宽站立，准备下蹲', targetPose: 'squat-up' },
-      { name: '标准下蹲', tip: '臀部向后坐，大腿尽量接近水平！', targetPose: 'squat-down' },
-    ],
-  },
-  {
-    id: 'freestyle',
-    title: '💃 自由起舞活力评分',
-    tag: '自由跟跳',
-    kcalPerMin: 7.5,
-    bpm: 92,
-    desc: '播放你喜欢的国风纯音乐自由起舞，AI 根据姿态舒展度与连贯性实时评分',
-    cues: [
-      { name: '随乐起舞', tip: '放松肩颈，舒展双臂，跟随国风旋律起舞~', targetPose: 'open-chest' },
-    ],
-  },
-];
+const POSE_CUES_MAP: Record<TargetPose, PoseCue[]> = {
+  'shan-bang': [
+    { name: '双山膀', tip: '沉肩垂肘，双臂如抱满月般向两侧撑圆~', targetPose: 'shan-bang' },
+    { name: '左托按掌', tip: '左手弧形托举过眉梢，右手轻按胯旁！', targetPose: 'tuo-zhang' },
+    { name: '顺风旗', tip: '一臂斜上托举，另一臂平展拉长颈肩线条~', targetPose: 'shun-feng-qi' },
+  ],
+  'tuo-zhang': [
+    { name: '斜托掌', tip: '手腕放松微提，切忌耸肩，呼吸均匀绵长', targetPose: 'tuo-zhang' },
+    { name: '双山膀抱圆', tip: '肘部微弯不要夹紧腋下，保持柔和韵律', targetPose: 'shan-bang' },
+  ],
+  'shun-feng-qi': [
+    { name: '顺风旗', tip: '一手斜上举、另一手侧平展，眼神追随指尖~', targetPose: 'shun-feng-qi' },
+    { name: '正按掌', tip: '气息下沉，双肩放松往下压，立稳身体中轴！', targetPose: 'an-zhang' },
+  ],
+  'an-zhang': [
+    { name: '沉肩立身', tip: '双肩下沉，头顶向上延伸，核心收紧！', targetPose: 'an-zhang' },
+    { name: '开肩舒展', tip: '打开胸腔，拒绝含胸驼背~', targetPose: 'open-chest' },
+  ],
+  'kpop-frame': [
+    { name: '甜酷框手', tip: '双手举至肩前左右对称架起，卡住重拍！', targetPose: 'kpop-frame' },
+    { name: '左臂 Wave', tip: '左臂干脆展开，右手收腰卡点！', targetPose: 'kpop-wave-l' },
+    { name: '右臂 Wave', tip: '换右臂快速展开伸直，自信看镜头~', targetPose: 'kpop-wave-r' },
+  ],
+  'kpop-wave-l': [
+    { name: '左臂延伸', tip: '左臂向侧上方干脆打开，带出律动感~', targetPose: 'kpop-wave-l' },
+    { name: '右臂切换', tip: '紧接右臂切换，保持上身稳定不晃！', targetPose: 'kpop-wave-r' },
+  ],
+  'kpop-wave-r': [
+    { name: '副歌右甩臂', tip: '动作干脆利落，踩准重低音鼓点！', targetPose: 'kpop-wave-r' },
+    { name: '框手定格', tip: '双臂架起定格一秒，帅气收尾！', targetPose: 'kpop-frame' },
+  ],
+  'squat-down': [
+    { name: '标准下蹲', tip: '膝盖柔和弯曲下沉，上身挺拔不前趴！', targetPose: 'squat-down' },
+    { name: '立身起势', tip: '臀腿发力平稳起身，核心收紧~', targetPose: 'squat-up' },
+  ],
+  'squat-up': [
+    { name: '舒展站姿', tip: '双脚站稳，呼吸放缓，充分延展身体线条', targetPose: 'squat-up' },
+    { name: '柔和屈膝', tip: '膝盖微屈缓冲，放松下肢肌肉~', targetPose: 'squat-down' },
+  ],
+  'open-chest': [
+    { name: '双臂扩胸', tip: '双臂向两侧充分打开，舒展肩颈与胸腔~', targetPose: 'open-chest' },
+    { name: '沉肩稳态', tip: '双肩自然下沉，感受全身舒展轻盈！', targetPose: 'an-zhang' },
+  ],
+};
 
 const POSE_CONNECTIONS: Array<[number, number]> = [
   [11, 12],
@@ -169,6 +110,8 @@ const POSE_CONNECTIONS: Array<[number, number]> = [
   [26, 28],
 ];
 
+const PLAYBACK_RATES = [0.5, 0.75, 1.0, 1.25];
+
 function calcAngle(a: NormalizedLandmark, b: NormalizedLandmark, c: NormalizedLandmark): number {
   const abx = a.x - b.x;
   const aby = a.y - b.y;
@@ -182,76 +125,57 @@ function calcAngle(a: NormalizedLandmark, b: NormalizedLandmark, c: NormalizedLa
   return (Math.acos(cos) * 180) / Math.PI;
 }
 
-const DemoCoachStickman: React.FC<{ pose: TargetPose }> = ({ pose }) => {
-  const map: Record<
-    TargetPose,
-    { le: [number, number]; lw: [number, number]; re: [number, number]; rw: [number, number]; squat: number }
-  > = {
-    'shan-bang': { le: [20, 34], lw: [22, 42], re: [60, 34], rw: [58, 42], squat: 0 },
-    'tuo-zhang': { le: [24, 18], lw: [34, 10], re: [54, 42], rw: [50, 50], squat: 0 },
-    'shun-feng-qi': { le: [14, 30], lw: [8, 32], re: [54, 16], rw: [44, 10], squat: 0 },
-    'an-zhang': { le: [26, 40], lw: [30, 48], re: [54, 40], rw: [50, 48], squat: 0 },
-    'kpop-frame': { le: [20, 26], lw: [26, 14], re: [60, 26], rw: [54, 14], squat: 0 },
-    'kpop-wave-l': { le: [14, 24], lw: [8, 16], re: [56, 38], rw: [48, 44], squat: 0 },
-    'kpop-wave-r': { le: [24, 38], lw: [32, 44], re: [66, 24], rw: [72, 16], squat: 0 },
-    'open-chest': { le: [16, 28], lw: [12, 22], re: [64, 28], rw: [68, 22], squat: 0 },
-    'squat-down': { le: [20, 34], lw: [22, 42], re: [60, 34], rw: [58, 42], squat: 12 },
-    'squat-up': { le: [26, 42], lw: [28, 50], re: [54, 42], rw: [52, 50], squat: 0 },
-  };
-  const p = map[pose];
-  const hipY = 52 + p.squat;
-  const kneeY = 66 + p.squat * 0.4;
-  return (
-    <svg viewBox="0 0 80 86" className="w-16 h-16 shrink-0">
-      <circle cx="40" cy={18 + p.squat * 0.6} r="7.5" fill="#FFEAF0" stroke="#F45D7D" strokeWidth="2.4" />
-      <line x1="40" y1={26 + p.squat * 0.6} x2="40" y2={hipY} stroke="#F45D7D" strokeWidth="2.8" strokeLinecap="round" />
-      <polyline
-        points={`40,${32 + p.squat * 0.6} ${p.le[0]},${p.le[1] + p.squat * 0.5} ${p.lw[0]},${p.lw[1] + p.squat * 0.5}`}
-        fill="none"
-        stroke="#FF7E97"
-        strokeWidth="2.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <polyline
-        points={`40,${32 + p.squat * 0.6} ${p.re[0]},${p.re[1] + p.squat * 0.5} ${p.rw[0]},${p.rw[1] + p.squat * 0.5}`}
-        fill="none"
-        stroke="#FF7E97"
-        strokeWidth="2.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <polyline points={`40,${hipY} 31,${kneeY} 33,80`} fill="none" stroke="#8B6CE8" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
-      <polyline points={`40,${hipY} 49,${kneeY} 47,80`} fill="none" stroke="#8B6CE8" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-};
-
 export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
   records,
   onSaveWorkout,
   onClose,
 }) => {
-  const [selectedCourseId, setSelectedCourseId] = useState<CourseId>('classical-shenyun');
+  // Video library state (real human dance videos with audio)
+  const [categories, setCategories] = useState<DanceCategory[]>(DEFAULT_DANCE_CATEGORIES);
+  const [videos, setVideos] = useState<DanceVideoItem[]>(DEFAULT_DANCE_VIDEOS);
+  const [importedVideos, setImportedVideos] = useState<DanceVideoItem[]>([]);
+  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({
+    classical: true,
+    kpop: true,
+    jazz: false,
+    cardio: false,
+    ballet: false,
+    stretch: false,
+    imported: true,
+  });
+
+  // Active video & fullscreen player state
+  const [selectedVideo, setSelectedVideo] = useState<DanceVideoItem>(DEFAULT_DANCE_VIDEOS[0]);
+  const [fullscreenVideo, setFullscreenVideo] = useState<DanceVideoItem | null>(null);
+  const [fsPlaying, setFsPlaying] = useState(true);
+  const [fsMuted, setFsMuted] = useState(false); // Sound ON by default!
+  const [fsMirrored, setFsMirrored] = useState(false);
+  const [fsLoop, setFsLoop] = useState(true);
+  const [fsRate, setFsRate] = useState(1.0);
+  const [fsTime, setFsTime] = useState(0);
+  const [fsDuration, setFsDuration] = useState(0);
+  const [fsLoading, setFsLoading] = useState(true);
+  const [fsError, setFsError] = useState<string | null>(null);
+
+  // AI Camera Pose Coach panel state (collapsible)
+  const [showAiCoach, setShowAiCoach] = useState(false);
   const [useCamera, setUseCamera] = useState(true);
   const [voiceOn, setVoiceOn] = useState(true);
   const [isRunning, setIsRunning] = useState(false);
-
   const [cueIndex, setCueIndex] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [score, setScore] = useState(92);
   const [reps, setReps] = useState(0);
-  const [coachText, setCoachText] = useState('选好古典舞身韵课程后点击「开始跟练」，可开启摄像头实时纠错~');
+  const [coachText, setCoachText] = useState('选好真人视频后点击「开始跟练」，可开启摄像头实时纠错~');
   const [poseStatus, setPoseStatus] = useState<'good' | 'adjust' | 'idle'>('idle');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [modelReady, setModelReady] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
   const [recordedVideoUrl, setRecordedVideoUrl] = useState<string | null>(null);
   const [recordedExt, setRecordedExt] = useState<'mp4' | 'webm'>('mp4');
-  const [generatingDemoVideo, setGeneratingDemoVideo] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
-  const [showDemoVideo, setShowDemoVideo] = useState(true);
 
+  const fsVideoRef = useRef<HTMLVideoElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -260,30 +184,227 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
   const landmarkerRef = useRef<PoseLandmarker | null>(null);
   const rafRef = useRef<number | null>(null);
   const squatStageRef = useRef<'up' | 'down'>('up');
-  const prevWristSumRef = useRef<number | null>(null);
   const lastSpokenRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const videoInputRef = useRef<HTMLInputElement>(null);
-  const cueRef = useRef<PoseCue>(COURSES[0].cues[0]);
-  const courseIdRef = useRef<CourseId>('classical-shenyun');
-  const poseStatusRef = useRef<'good' | 'adjust' | 'idle'>('idle');
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const aiPanelRef = useRef<HTMLDivElement>(null);
+  const categoryRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  const course = COURSES.find((c) => c.id === selectedCourseId) || COURSES[0];
-  const courseDemoVideoUrl = `./videos/${course.id}.mp4`;
+  // Sync latest live catalog from HK HTTPS server (non-blocking)
+  useEffect(() => {
+    fetch(DANCE_CATALOG_URL, { cache: 'no-cache' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.categories) && data.categories.length > 0 && Array.isArray(data.videos) && data.videos.length > 0) {
+          setCategories(data.categories);
+          setVideos(data.videos);
+        }
+      })
+      .catch(() => {
+        // Fallback smoothly to built-in catalog metadata
+      });
+  }, []);
 
+  // Listen for native iOS save-to-Photos result
   useEffect(() => {
     const onSaveResult = (ev: Event) => {
       const detail = (ev as CustomEvent).detail;
       if (detail?.message) {
         setSaveNotice(String(detail.message));
-        setTimeout(() => setSaveNotice(null), 3200);
+        setTimeout(() => setSaveNotice(null), 3500);
       }
     };
     window.addEventListener('saveMediaResult', onSaveResult);
     return () => window.removeEventListener('saveMediaResult', onSaveResult);
   }, []);
-  const currentCue = course.cues[cueIndex % course.cues.length];
+
+  const allVideos = useMemo(() => [...importedVideos, ...videos], [importedVideos, videos]);
+
+  const allCategories = useMemo(() => {
+    if (importedVideos.length === 0) return categories;
+    return [
+      {
+        id: 'imported',
+        name: '我的导入视频',
+        emoji: '🎬',
+        color: '#F45D7D',
+        bg: '#FFF0F4',
+        desc: '从手机相册导入的专属舞蹈视频，支持全屏、有声与镜像慢放',
+      },
+      ...categories,
+    ];
+  }, [categories, importedVideos.length]);
+
+  const videosByCategory = useMemo(() => {
+    const map: Record<string, DanceVideoItem[]> = {};
+    for (const c of allCategories) map[c.id] = [];
+    for (const v of allVideos) {
+      if (!map[v.category]) map[v.category] = [];
+      map[v.category].push(v);
+    }
+    return map;
+  }, [allCategories, allVideos]);
+
+  const allExpanded = useMemo(
+    () => allCategories.every((c) => Boolean(expandedMap[c.id])),
+    [allCategories, expandedMap]
+  );
+
+  const toggleAllCategories = () => {
+    const nextVal = !allExpanded;
+    const next: Record<string, boolean> = {};
+    for (const c of allCategories) next[c.id] = nextVal;
+    setExpandedMap(next);
+  };
+
+  const toggleCategory = (catId: string) => {
+    setExpandedMap((prev) => ({ ...prev, [catId]: !prev[catId] }));
+  };
+
+  const jumpAndExpandCategory = (catId: string) => {
+    setExpandedMap((prev) => ({ ...prev, [catId]: true }));
+    setTimeout(() => {
+      categoryRefs.current[catId]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
+  const openFullscreenVideo = (item: DanceVideoItem) => {
+    setSelectedVideo(item);
+    setFullscreenVideo(item);
+    setFsPlaying(true);
+    setFsMuted(false);
+    setFsLoading(true);
+    setFsError(null);
+    setFsTime(0);
+    setFsDuration(item.durationSec || 0);
+  };
+
+  // Sync playback rate & sound when fullscreen video changes
+  useEffect(() => {
+    const el = fsVideoRef.current;
+    if (!el || !fullscreenVideo) return;
+    el.muted = fsMuted;
+    el.volume = 1.0;
+    el.playbackRate = fsRate;
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // If browser policy blocks unmuted autoplay on desktop, let user tap play
+        setFsPlaying(false);
+      });
+    }
+  }, [fullscreenVideo]);
+
+  useEffect(() => {
+    const el = fsVideoRef.current;
+    if (!el) return;
+    el.muted = fsMuted;
+    if (!fsMuted) el.volume = 1.0;
+  }, [fsMuted]);
+
+  useEffect(() => {
+    const el = fsVideoRef.current;
+    if (!el) return;
+    el.playbackRate = fsRate;
+  }, [fsRate]);
+
+  const toggleFsPlay = () => {
+    const el = fsVideoRef.current;
+    if (!el) return;
+    if (el.paused) {
+      el.muted = fsMuted;
+      el.play().then(() => setFsPlaying(true)).catch(() => {});
+    } else {
+      el.pause();
+      setFsPlaying(false);
+    }
+  };
+
+  const enterNativeFullscreen = () => {
+    const el = fsVideoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    if (!el) return;
+    try {
+      if (typeof el.webkitEnterFullscreen === 'function') {
+        el.webkitEnterFullscreen();
+      } else if (typeof el.requestFullscreen === 'function') {
+        el.requestFullscreen().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const switchFullscreenSibling = (delta: number) => {
+    if (!fullscreenVideo) return;
+    const list = videosByCategory[fullscreenVideo.category] || allVideos;
+    if (list.length <= 1) return;
+    const idx = list.findIndex((v) => v.id === fullscreenVideo.id);
+    const next = list[(idx + delta + list.length) % list.length];
+    openFullscreenVideo(next);
+  };
+
+  const cycleRate = () => {
+    const idx = PLAYBACK_RATES.indexOf(fsRate);
+    const next = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
+    setFsRate(next);
+  };
+
+  const handleSaveVideoToPhone = (item: DanceVideoItem) => {
+    if (item.isLocalImport) {
+      setSaveNotice('该视频来自你的手机相册，无需重复保存 ✨');
+      setTimeout(() => setSaveNotice(null), 2600);
+      return;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const saveBridge = (window as any)?.webkit?.messageHandlers?.saveMedia;
+    if (saveBridge) {
+      saveBridge.postMessage({ url: item.videoUrl, path: item.videoUrl });
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = item.videoUrl;
+    a.download = `${item.title}.mp4`;
+    a.target = '_blank';
+    a.click();
+    setSaveNotice('已开始下载高清真人有声舞蹈视频 ✨');
+    setTimeout(() => setSaveNotice(null), 2600);
+  };
+
+  const handleImportMyVideo = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const blobUrl = URL.createObjectURL(file);
+    const cleanTitle = file.name.replace(/\.[^.]+$/, '') || '我的相册舞蹈视频';
+    const newItem: DanceVideoItem = {
+      id: `local-${Date.now()}`,
+      category: 'imported',
+      title: cleanTitle,
+      tag: '相册导入',
+      level: '自定义',
+      bpm: 100,
+      kcalPerMin: 7.5,
+      targetPose: 'open-chest',
+      desc: '从手机相册导入的高清真人视频，支持全屏、有声、镜像与慢放跟跳',
+      durationSec: 60,
+      hasAudio: true,
+      videoUrl: blobUrl,
+      thumbUrl: '',
+      isLocalImport: true,
+    };
+    setImportedVideos((prev) => [newItem, ...prev]);
+    setExpandedMap((prev) => ({ ...prev, imported: true }));
+    openFullscreenVideo(newItem);
+    e.target.value = '';
+  };
+
+  // --- MediaPipe AI Camera Pose Coaching (kept intact) ---
+  const activeCues = POSE_CUES_MAP[selectedVideo.targetPose] || POSE_CUES_MAP['shan-bang'];
+  const currentCue = activeCues[cueIndex % activeCues.length];
+  const cueRef = useRef<PoseCue>(currentCue);
+  const selectedVideoRef = useRef<DanceVideoItem>(selectedVideo);
+  const poseStatusRef = useRef<'good' | 'adjust' | 'idle'>('idle');
   cueRef.current = currentCue;
-  courseIdRef.current = selectedCourseId;
+  selectedVideoRef.current = selectedVideo;
 
   const speakGuide = (text: string) => {
     if (!voiceOn || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -306,10 +427,7 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
     try {
       const vision = await FilesetResolver.forVisionTasks('./mediapipe/wasm');
       const landmarker = await PoseLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: './mediapipe/pose_landmarker_lite.task',
-          delegate: 'GPU',
-        },
+        baseOptions: { modelAssetPath: './mediapipe/pose_landmarker_lite.task', delegate: 'GPU' },
         runningMode: 'VIDEO',
         numPoses: 1,
       });
@@ -319,10 +437,7 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
     } catch {
       const vision = await FilesetResolver.forVisionTasks('./mediapipe/wasm');
       const landmarker = await PoseLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: './mediapipe/pose_landmarker_lite.task',
-          delegate: 'CPU',
-        },
+        baseOptions: { modelAssetPath: './mediapipe/pose_landmarker_lite.task', delegate: 'CPU' },
         runningMode: 'VIDEO',
         numPoses: 1,
       });
@@ -353,18 +468,14 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
 
   useEffect(() => {
     if (!isRunning) return;
-    const timer = setInterval(() => {
-      setElapsedSec((s) => s + 1);
-    }, 1000);
-    const beatMs = Math.round((60 / course.bpm) * 1000 * 6);
-    const beatTimer = setInterval(() => {
-      setCueIndex((i) => (i + 1) % course.cues.length);
-    }, beatMs);
+    const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    const beatMs = Math.round((60 / Math.max(60, selectedVideo.bpm)) * 1000 * 6);
+    const beatTimer = setInterval(() => setCueIndex((i) => (i + 1) % activeCues.length), beatMs);
     return () => {
       clearInterval(timer);
       clearInterval(beatTimer);
     };
-  }, [isRunning, course]);
+  }, [isRunning, selectedVideo, activeCues.length]);
 
   const evaluatePose = (landmarks: NormalizedLandmark[]) => {
     const nose = landmarks[0];
@@ -389,87 +500,48 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
       return;
     }
 
-    // Check Classical Dance "沉肩" & shoulder symmetry
     const shoulderWidth = Math.max(0.08, Math.abs(lShoulder.x - rShoulder.x));
-    const shoulderTilt = Math.abs(lShoulder.y - rShoulder.y);
     const neckLeft = lEar ? lShoulder.y - lEar.y : 0.14;
     const neckRight = rEar ? rShoulder.y - rEar.y : 0.14;
     const avgNeck = (neckLeft + neckRight) / 2;
 
-    if ((courseIdRef.current === 'squat' || courseIdRef.current === 'classical-tabu') && lHip && lKnee && lAnkle && rHip && rKnee && rAnkle) {
-      const leftKneeAngle = calcAngle(lHip, lKnee, lAnkle);
-      const rightKneeAngle = calcAngle(rHip, rKnee, rAnkle);
-      const avgAngle = (leftKneeAngle + rightKneeAngle) / 2;
-      const diff = Math.abs(leftKneeAngle - rightKneeAngle);
-      const thresholdDown = courseIdRef.current === 'classical-tabu' ? 132 : 118;
+    const activeCue = cueRef.current;
 
-      if (avgAngle < thresholdDown && squatStageRef.current === 'up') {
+    if (
+      (activeCue.targetPose === 'squat-down' || activeCue.targetPose === 'squat-up') &&
+      lHip &&
+      lKnee &&
+      lAnkle &&
+      rHip &&
+      rKnee &&
+      rAnkle
+    ) {
+      const avgAngle = (calcAngle(lHip, lKnee, lAnkle) + calcAngle(rHip, rKnee, rAnkle)) / 2;
+      if (avgAngle < 130 && squatStageRef.current === 'up') {
         squatStageRef.current = 'down';
         poseStatusRef.current = 'good';
         setPoseStatus('good');
         setScore((s) => Math.min(99, Math.round(s * 0.7 + 96 * 0.3)));
-        setCoachText(
-          courseIdRef.current === 'classical-tabu'
-            ? '踏步下沉很稳！注意上身保持挺拔，不要含胸驼背~'
-            : '下蹲深度很标准！保持核心收紧，准备起身~'
-        );
+        setCoachText('下沉控制很稳！保持上身挺拔，不要含胸驼背~');
       } else if (avgAngle > 158 && squatStageRef.current === 'down') {
         squatStageRef.current = 'up';
         setReps((r) => {
           const next = r + 1;
-          speakGuide(`完成第${next}次，身姿很稳`);
+          speakGuide(`完成第${next}次，动作很标准`);
           return next;
         });
         poseStatusRef.current = 'good';
         setPoseStatus('good');
-        setCoachText('完成 1 次控制训练！气息很稳 ✨');
-      } else if (diff > 20 && courseIdRef.current === 'squat') {
-        poseStatusRef.current = 'adjust';
-        setPoseStatus('adjust');
-        setScore((s) => Math.max(70, s - 1));
-        setCoachText('注意左右膝盖重心保持平衡，不要偏一边哦~');
-      } else if (avgNeck < shoulderWidth * 0.35 && courseIdRef.current === 'classical-tabu') {
-        poseStatusRef.current = 'adjust';
-        setPoseStatus('adjust');
-        setCoachText('沉肩！下蹲时肩膀记得往下沉，拉长脖子线条~');
+        setCoachText('完成 1 次标准动作 ✨');
       }
       return;
     }
 
-    if (courseIdRef.current === 'freestyle') {
-      const wristSum = lWrist.x + lWrist.y + rWrist.x + rWrist.y;
-      const delta = prevWristSumRef.current !== null ? Math.abs(wristSum - prevWristSumRef.current) : 0;
-      prevWristSumRef.current = wristSum;
-      if (delta > 0.035) {
-        poseStatusRef.current = 'good';
-        setPoseStatus('good');
-        setScore((s) => Math.min(99, Math.round(s * 0.8 + 97 * 0.2)));
-        setCoachText('手眼身法很流畅！继续保持柔和呼吸起舞 🪷');
-        if (Math.random() < 0.06) setReps((r) => r + 1);
-      } else {
-        poseStatusRef.current = 'adjust';
-        setPoseStatus('adjust');
-        setCoachText('手臂可以再带一点圆弧延伸感，动作更舒展~');
-      }
-      return;
-    }
-
-    // Classical Chinese Dance upper-body & posture check
     if (avgNeck < shoulderWidth * 0.32) {
       poseStatusRef.current = 'adjust';
       setPoseStatus('adjust');
       setScore((s) => Math.max(72, s - 1));
-      const tip = '有点耸肩啦，把双肩轻轻往下沉，把脖子拉长会更有古典韵味~';
-      setCoachText(tip);
-      speakGuide('记得沉肩，把脖子拉长');
-      return;
-    }
-
-    const activeCue = cueRef.current;
-    if (shoulderTilt > 0.06 && activeCue.targetPose !== 'shun-feng-qi') {
-      poseStatusRef.current = 'adjust';
-      setPoseStatus('adjust');
-      setCoachText('双肩稍微歪了一点点，端平肩膀会更优雅哦~');
+      setCoachText('有点耸肩啦，把双肩轻轻往下沉，把脖子拉长会更有气质~');
       return;
     }
 
@@ -481,72 +553,34 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
     const rightOut = Math.abs(rWrist.x - rShoulder.x) > shoulderWidth * 0.6;
 
     let ok = false;
-    let tip = '';
-
     if (activeCue.targetPose === 'shan-bang') {
-      ok =
-        leftOut &&
-        rightOut &&
-        lElbowAngle > 85 &&
-        lElbowAngle < 165 &&
-        rElbowAngle > 85 &&
-        rElbowAngle < 165;
-      if (!ok) {
-        tip = '双山膀要像抱着一轮圆月，手肘微弯撑圆，不要贴紧身体也不要伸太直~';
-      }
+      ok = leftOut && rightOut && lElbowAngle > 85 && lElbowAngle < 165 && rElbowAngle > 85 && rElbowAngle < 165;
     } else if (activeCue.targetPose === 'tuo-zhang') {
       ok = (leftUp && !rightUp) || (rightUp && !leftUp);
-      if (!ok) {
-        tip = '一臂弧形托掌举过眉梢，另一手轻轻按在胯旁哦~';
-      }
     } else if (activeCue.targetPose === 'shun-feng-qi') {
       ok = (leftUp && rightOut) || (rightUp && leftOut);
-      if (!ok) {
-        tip = '顺风旗是一手斜上举、另一手向侧平展打开，像舒展的柳枝~';
-      }
     } else if (activeCue.targetPose === 'kpop-frame') {
-      ok =
-        lElbowAngle < 120 &&
-        rElbowAngle < 120 &&
-        lWrist.y < lShoulder.y + 0.05 &&
-        rWrist.y < rShoulder.y + 0.05;
-      if (!ok) {
-        tip = '女团框手要把小臂抬到胸肩以上、手肘折成 90° 卡点定格！';
-      }
+      ok = lElbowAngle < 120 && rElbowAngle < 120 && lWrist.y < lShoulder.y + 0.05 && rWrist.y < rShoulder.y + 0.05;
     } else if (activeCue.targetPose === 'kpop-wave-l') {
       ok = leftOut || leftUp;
-      if (!ok) {
-        tip = '左臂干脆向斜上方伸展打开，动作给足幅度哦！';
-      }
     } else if (activeCue.targetPose === 'kpop-wave-r') {
       ok = rightOut || rightUp;
-      if (!ok) {
-        tip = '换右臂干脆向斜上方打开，跟上 8 拍节奏！';
-      }
     } else if (activeCue.targetPose === 'open-chest') {
       ok = leftOut && rightOut;
-      if (!ok) {
-        tip = '双臂向两侧用力打开扩胸，动作要干脆有爆发力~';
-      }
     } else {
-      // an-zhang
       ok = lWrist.y > lShoulder.y + 0.08 && rWrist.y > rShoulder.y + 0.08;
-      if (!ok) {
-        tip = '正按掌时双手柔和下按至腰胯旁，保持含胸拔背的仪态~';
-      }
     }
 
     if (ok) {
       poseStatusRef.current = 'good';
       setPoseStatus('good');
       setScore((s) => Math.min(99, Math.round(s * 0.78 + 98 * 0.22)));
-      setCoachText(`「${activeCue.name}」身段非常优雅标准！保持呼吸 ✨`);
+      setCoachText(`「${activeCue.name}」身段非常标准！继续保持 ✨`);
     } else {
       poseStatusRef.current = 'adjust';
       setPoseStatus('adjust');
       setScore((s) => Math.max(72, Math.round(s * 0.93 + 80 * 0.07)));
-      setCoachText(tip || activeCue.tip);
-      if (Math.random() < 0.04) speakGuide(tip);
+      setCoachText(activeCue.tip);
     }
   };
 
@@ -602,28 +636,20 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
     rafRef.current = requestAnimationFrame(renderFrame);
   };
 
-  const pickSupportedMime = () => {
-    if (typeof MediaRecorder === 'undefined') return { mime: '', ext: 'webm' as const };
-    const candidates: Array<{ mime: string; ext: 'mp4' | 'webm' }> = [
-      { mime: 'video/mp4;codecs=avc1', ext: 'mp4' },
-      { mime: 'video/mp4', ext: 'mp4' },
-      { mime: 'video/webm;codecs=vp9', ext: 'webm' },
-      { mime: 'video/webm', ext: 'webm' },
-    ];
-    for (const c of candidates) {
-      if (MediaRecorder.isTypeSupported(c.mime)) return c;
-    }
-    return { mime: '', ext: 'webm' as const };
-  };
-
   const startRecordingStream = (stream: MediaStream) => {
     try {
       if (typeof MediaRecorder === 'undefined') return;
-      const { mime, ext } = pickSupportedMime();
-      setRecordedExt(ext);
+      const candidates: Array<{ mime: string; ext: 'mp4' | 'webm' }> = [
+        { mime: 'video/mp4;codecs=avc1', ext: 'mp4' },
+        { mime: 'video/mp4', ext: 'mp4' },
+        { mime: 'video/webm;codecs=vp9', ext: 'webm' },
+        { mime: 'video/webm', ext: 'webm' },
+      ];
+      const picked = candidates.find((c) => MediaRecorder.isTypeSupported(c.mime)) || { mime: '', ext: 'webm' as const };
+      setRecordedExt(picked.ext);
       chunksRef.current = [];
       const rec = new MediaRecorder(stream, {
-        ...(mime ? { mimeType: mime } : {}),
+        ...(picked.mime ? { mimeType: picked.mime } : {}),
         videoBitsPerSecond: 2500000,
       });
       rec.ondataavailable = (ev) => {
@@ -631,7 +657,7 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
       };
       rec.onstop = () => {
         if (chunksRef.current.length > 0) {
-          const blob = new Blob(chunksRef.current, { type: mime || 'video/webm' });
+          const blob = new Blob(chunksRef.current, { type: picked.mime || 'video/webm' });
           const url = URL.createObjectURL(blob);
           setRecordedVideoUrl((prev) => {
             if (prev) URL.revokeObjectURL(prev);
@@ -642,172 +668,11 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
       rec.start(500);
       recorderRef.current = rec;
     } catch {
-      // ignore if MediaRecorder unsupported
+      // ignore
     }
   };
 
-  const triggerDownloadUrl = (url: string, filename: string) => {
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-  };
-
-  const handleDownloadDemoVideo = () => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const saveBridge = (window as any)?.webkit?.messageHandlers?.saveMedia;
-    if (saveBridge) {
-      saveBridge.postMessage({ path: `videos/${course.id}.mp4` });
-      return;
-    }
-    triggerDownloadUrl(courseDemoVideoUrl, `${course.tag}-贝和团高清示范.mp4`);
-    setSaveNotice('已开始下载高清示范视频（支持离线 60fps 播放）✨');
-    setTimeout(() => setSaveNotice(null), 2600);
-  };
-
-  const generateAndDownloadCourseVideo = async () => {
-    if (generatingDemoVideo || typeof MediaRecorder === 'undefined') return;
-    setGeneratingDemoVideo(true);
-    try {
-      const offCanvas = document.createElement('canvas');
-      offCanvas.width = 720;
-      offCanvas.height = 540;
-      const ctx = offCanvas.getContext('2d');
-      if (!ctx) return;
-
-      const poseMap: Record<
-        TargetPose,
-        { le: [number, number]; lw: [number, number]; re: [number, number]; rw: [number, number]; squat: number }
-      > = {
-        'shan-bang': { le: [20, 34], lw: [22, 42], re: [60, 34], rw: [58, 42], squat: 0 },
-        'tuo-zhang': { le: [24, 18], lw: [34, 10], re: [54, 42], rw: [50, 50], squat: 0 },
-        'shun-feng-qi': { le: [14, 30], lw: [8, 32], re: [54, 16], rw: [44, 10], squat: 0 },
-        'an-zhang': { le: [26, 40], lw: [30, 48], re: [54, 40], rw: [50, 48], squat: 0 },
-        'kpop-frame': { le: [20, 26], lw: [26, 14], re: [60, 26], rw: [54, 14], squat: 0 },
-        'kpop-wave-l': { le: [14, 24], lw: [8, 16], re: [56, 38], rw: [48, 44], squat: 0 },
-        'kpop-wave-r': { le: [24, 38], lw: [32, 44], re: [66, 24], rw: [72, 16], squat: 0 },
-        'open-chest': { le: [16, 28], lw: [12, 22], re: [64, 28], rw: [68, 22], squat: 0 },
-        'squat-down': { le: [20, 34], lw: [22, 42], re: [60, 34], rw: [58, 42], squat: 12 },
-        'squat-up': { le: [26, 42], lw: [28, 50], re: [54, 42], rw: [52, 50], squat: 0 },
-      };
-
-      const stream = offCanvas.captureStream(30);
-      const { mime, ext } = pickSupportedMime();
-      const chunks: Blob[] = [];
-      const rec = new MediaRecorder(stream, {
-        ...(mime ? { mimeType: mime } : {}),
-        videoBitsPerSecond: 2500000,
-      });
-      rec.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-      };
-
-      const donePromise = new Promise<void>((resolve) => {
-        rec.onstop = () => {
-          const blob = new Blob(chunks, { type: mime || 'video/webm' });
-          const url = URL.createObjectURL(blob);
-          setRecordedExt(ext);
-          setRecordedVideoUrl((prev) => {
-            if (prev) URL.revokeObjectURL(prev);
-            return url;
-          });
-          triggerDownloadUrl(url, `${course.tag}-高清示范视频.${ext}`);
-          resolve();
-        };
-      });
-
-      rec.start();
-      const totalMs = Math.max(4000, course.cues.length * 1600);
-      const startAt = performance.now();
-
-      await new Promise<void>((resolveAnim) => {
-        const drawStep = () => {
-          const elapsed = performance.now() - startAt;
-          if (elapsed >= totalMs) {
-            resolveAnim();
-            return;
-          }
-          const cueIdx = Math.floor((elapsed / totalMs) * course.cues.length) % course.cues.length;
-          const cue = course.cues[cueIdx];
-          const p = poseMap[cue.targetPose];
-
-          const grad = ctx.createLinearGradient(0, 0, 0, 540);
-          grad.addColorStop(0, '#FFF8F6');
-          grad.addColorStop(1, '#FFEBF0');
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, 0, 720, 540);
-
-          ctx.fillStyle = '#3A2E33';
-          ctx.font = 'bold 28px "PingFang SC", sans-serif';
-          ctx.fillText(course.title, 40, 56);
-          ctx.fillStyle = '#F45D7D';
-          ctx.font = 'bold 24px "PingFang SC", sans-serif';
-          ctx.fillText(`第 ${cueIdx + 1} 拍 · ${cue.name} (${course.bpm} BPM)`, 40, 100);
-
-          // Draw scaled coach figure
-          const scale = 3.2;
-          const ox = 232;
-          const oy = 135;
-          const hipY = (52 + p.squat) * scale + oy;
-          const kneeY = (66 + p.squat * 0.4) * scale + oy;
-
-          ctx.strokeStyle = '#F45D7D';
-          ctx.lineWidth = 8;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.arc(40 * scale + ox, (18 + p.squat * 0.6) * scale + oy, 22, 0, Math.PI * 2);
-          ctx.fillStyle = '#FFEAF0';
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.moveTo(40 * scale + ox, (26 + p.squat * 0.6) * scale + oy);
-          ctx.lineTo(40 * scale + ox, hipY);
-          ctx.stroke();
-
-          ctx.strokeStyle = '#FF7E97';
-          ctx.beginPath();
-          ctx.moveTo(40 * scale + ox, (32 + p.squat * 0.6) * scale + oy);
-          ctx.lineTo(p.le[0] * scale + ox, (p.le[1] + p.squat * 0.5) * scale + oy);
-          ctx.lineTo(p.lw[0] * scale + ox, (p.lw[1] + p.squat * 0.5) * scale + oy);
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.moveTo(40 * scale + ox, (32 + p.squat * 0.6) * scale + oy);
-          ctx.lineTo(p.re[0] * scale + ox, (p.re[1] + p.squat * 0.5) * scale + oy);
-          ctx.lineTo(p.rw[0] * scale + ox, (p.rw[1] + p.squat * 0.5) * scale + oy);
-          ctx.stroke();
-
-          ctx.strokeStyle = '#8B6CE8';
-          ctx.beginPath();
-          ctx.moveTo(40 * scale + ox, hipY);
-          ctx.lineTo(31 * scale + ox, kneeY);
-          ctx.lineTo(33 * scale + ox, 80 * scale + oy);
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.moveTo(40 * scale + ox, hipY);
-          ctx.lineTo(49 * scale + ox, kneeY);
-          ctx.lineTo(47 * scale + ox, 80 * scale + oy);
-          ctx.stroke();
-
-          ctx.fillStyle = '#4E3F45';
-          ctx.font = '22px "PingFang SC", sans-serif';
-          ctx.fillText(`动作要点：${cue.tip}`, 40, 495);
-
-          requestAnimationFrame(drawStep);
-        };
-        requestAnimationFrame(drawStep);
-      });
-
-      rec.stop();
-      await donePromise;
-    } finally {
-      setGeneratingDemoVideo(false);
-    }
-  };
-
-  const handleStart = async () => {
+  const handleStartAiCoach = async () => {
     setCameraError(null);
     setElapsedSec(0);
     setReps(0);
@@ -817,16 +682,14 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
 
     if (!useCamera) {
       setPoseStatus('good');
-      setCoachText(`纯节拍练习中：${course.cues[0].tip}`);
-      speakGuide(`开始${course.title}，${course.cues[0].tip}`);
+      setCoachText(`纯节拍练习中：${activeCues[0].tip}`);
+      speakGuide(`开始${selectedVideo.title}，${activeCues[0].tip}`);
       return;
     }
 
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error(
-          '当前地址不是 HTTPS 或 localhost，iPhone Safari 会限制直接开摄像头。你可以切换「纯跟练模式」或点「测视频」上传一段练舞视频让 AI 逐帧纠错~'
-        );
+        throw new Error('当前环境限制摄像头开启，可点「测视频」上传一段练舞视频进行 AI 姿态检测~');
       }
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
@@ -839,13 +702,13 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
         await videoRef.current.play();
       }
       const landmarker = await ensureLandmarker();
-      setCoachText('古典舞 AI 身韵教练已就位！先沉肩立腰，跟着示范动作起势吧~');
-      speakGuide(`开始${course.title}，先沉肩放松`);
+      setCoachText('AI 骨骼教练已就位！先沉肩立腰，跟着节拍起舞吧~');
+      speakGuide(`开始${selectedVideo.title}`);
       startDetectionLoop(landmarker);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '摄像头开启失败';
       setCameraError(msg);
-      setCoachText('已切换节拍身韵提示，也可以点下方上传练舞视频进行 AI 动作检查~');
+      setCoachText('已切换节拍提示模式，也可上传练舞视频进行 AI 姿态检测~');
     }
   };
 
@@ -863,7 +726,7 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
       videoRef.current.loop = true;
       await videoRef.current.play();
       const landmarker = await ensureLandmarker();
-      setCoachText('正在用 AI 骨骼模型逐帧检查你的古典舞身段与肩线...');
+      setCoachText('正在用 AI 骨骼模型逐帧检查你的舞蹈身段与肩线...');
       startDetectionLoop(landmarker);
     }
     e.target.value = '';
@@ -876,9 +739,9 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
     stopCameraAndLoop();
     setIsRunning(false);
     if (elapsedSec >= 3) {
-      const calories = Math.max(1, Math.round((elapsedSec / 60) * course.kcalPerMin));
+      const calories = Math.max(1, Math.round((elapsedSec / 60) * selectedVideo.kcalPerMin));
       onSaveWorkout({
-        courseTitle: course.title,
+        courseTitle: selectedVideo.title,
         durationSec: elapsedSec,
         score,
         reps,
@@ -887,337 +750,717 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
       });
     }
     setPoseStatus('idle');
-    setCoachText(`辛苦啦！这次「${course.title}」练习已自动保存，记得喝水拉伸放松~`);
+    setCoachText(`辛苦啦！这次「${selectedVideo.title}」练习已保存，记得喝水拉伸~`);
+  };
+
+  const jumpToAiCoachFromPlayer = () => {
+    if (fullscreenVideo) setSelectedVideo(fullscreenVideo);
+    setFullscreenVideo(null);
+    setShowAiCoach(true);
+    setTimeout(() => {
+      aiPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 100);
   };
 
   const totalMins = Math.round(records.reduce((s, r) => s + r.durationSec, 0) / 60);
   const totalKcal = records.reduce((s, r) => s + r.calories, 0);
 
   return (
-    <div className="fixed inset-0 z-40 bg-gradient-to-b from-[#FFF9F7] to-[#FFF0F4] overflow-y-auto">
-      <div className="max-w-md mx-auto px-4 pt-safe pb-14 space-y-3.5">
-        {/* Header */}
-        <div className="flex items-center justify-between pt-2">
+    <div className="fixed inset-0 z-40 bg-gradient-to-b from-[#FFF9F7] to-[#FFF0F4] overflow-y-auto animate-pop-in">
+      <div className="max-w-md mx-auto px-4 pt-safe pb-16 space-y-3.5">
+        {/* Top Header */}
+        <div className="flex items-center justify-between pt-2 gap-2">
           <button
             onClick={() => {
               stopCameraAndLoop();
               onClose();
             }}
-            className="flex items-center gap-1 text-sm font-bold text-[#3A2E33] px-3 py-1.5 rounded-full bg-white border border-pink-100 shadow-xs"
+            className="flex items-center gap-1.5 text-sm font-bold text-[#3A2E33] px-3 py-1.5 rounded-full bg-white border border-pink-100 shadow-xs"
           >
             <ArrowLeft className="w-4 h-4" />
-            古典舞 · 女团舞 AI 教练
+            真人舞蹈视频馆
           </button>
 
           <div className="flex items-center gap-1.5">
             <button
-              onClick={() => setVoiceOn((v) => !v)}
-              className={`p-2 rounded-full border text-xs ${
-                voiceOn ? 'bg-[#FFEAF0] border-[#FF7E97] text-[#F45D7D]' : 'bg-white border-pink-100 text-[#8E7F85]'
-              }`}
-              title="语音指导开关"
+              onClick={() => importInputRef.current?.click()}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white border border-pink-100 text-[11px] font-semibold text-[#F45D7D] shadow-xs"
             >
-              {voiceOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              <FolderPlus className="w-3.5 h-3.5" />
+              导入视频
             </button>
             <button
-              onClick={() => {
-                if (isRunning) stopCameraAndLoop();
-                setUseCamera((c) => !c);
-              }}
-              className={`flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
-                useCamera
-                  ? 'bg-[#24293E] text-white border-[#24293E]'
-                  : 'bg-white text-[#6B5B61] border-pink-100'
-              }`}
+              onClick={toggleAllCategories}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-[11px] font-bold shadow-xs"
             >
-              {useCamera ? <Camera className="w-3.5 h-3.5 text-[#5CE0A0]" /> : <CameraOff className="w-3.5 h-3.5" />}
-              {useCamera ? '摄像头纠错：开' : '摄像头：关'}
+              {allExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              {allExpanded ? '全部收起' : '全部展开'}
             </button>
           </div>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept="video/*"
+            onChange={handleImportMyVideo}
+            className="hidden"
+          />
         </div>
 
-        {/* Course Selector */}
-        <div className="flex gap-2 overflow-x-auto no-scrollbar py-0.5">
-          {COURSES.map((c) => (
-            <button
-              key={c.id}
-              onClick={() => {
-                if (!isRunning) {
-                  setSelectedCourseId(c.id);
-                  setCueIndex(0);
-                }
-              }}
-              className={`shrink-0 px-3.5 py-2 rounded-2xl border text-left transition ${
-                selectedCourseId === c.id
-                  ? 'bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white border-transparent shadow-sm'
-                  : 'bg-white text-[#4E3F45] border-pink-100'
-              }`}
-            >
-              <p className="text-xs font-bold">{c.title}</p>
-              <p className={`text-[10px] ${selectedCourseId === c.id ? 'text-white/85' : 'text-[#8E7F85]'}`}>
-                {c.tag} · {c.bpm} BPM
-              </p>
-            </button>
-          ))}
-        </div>
-
-        {/* Priority Dance Video Download Bar & Built-in HD Video Player */}
-        <div className="rounded-2xl bg-gradient-to-r from-[#24293E] to-[#3A344D] text-white p-3.5 flex items-center justify-between gap-2 shadow-sm">
-          <div className="min-w-0">
-            <p className="text-xs font-bold text-[#FCE3A6] flex items-center gap-1">
-              <Download className="w-3.5 h-3.5" />
-              优先下载高清跳舞示范视频 · 离线流畅跟跳
+        {/* Summary Banner */}
+        <div className="rounded-2xl bg-gradient-to-r from-[#262235] via-[#3A304A] to-[#4D344E] text-white p-3.5 flex items-center justify-between gap-3 shadow-sm">
+          <div className="space-y-1 min-w-0">
+            <p className="text-xs font-bold text-[#FCE3A6] flex items-center gap-1.5">
+              <Volume2 className="w-3.5 h-3.5" />
+              {allCategories.length} 大舞种分类 · {allVideos.length} 条高清真人有声视频
             </p>
-            <p className="text-[10px] text-white/75 truncate mt-0.5">
-              已内置 {course.tag} 高清 MP4 示范视频，支持离线播放与保存到手机相册
+            <p className="text-[11px] text-white/80 leading-relaxed">
+              点击任意视频即享 <span className="text-[#FF9BB3] font-bold">全屏有声跟跳</span>、镜像翻转与 0.5x 慢速分解
             </p>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              onClick={handleDownloadDemoVideo}
-              className="px-3 py-1.5 rounded-full bg-gradient-to-r from-[#F9D98C] to-[#F3B95F] text-[#3B2A14] text-[11px] font-bold active:scale-95 transition"
-            >
-              ⬇️ 下载视频
-            </button>
-            {recordedVideoUrl && (
-              <button
-                onClick={() => triggerDownloadUrl(recordedVideoUrl, `${course.tag}-个人录制.${recordedExt}`)}
-                className="px-2.5 py-1.5 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-[11px] font-bold active:scale-95 transition"
-              >
-                存录制
-              </button>
-            )}
-          </div>
+          <button
+            onClick={() => openFullscreenVideo(selectedVideo)}
+            className="shrink-0 px-3 py-2 rounded-2xl bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-xs font-bold flex items-center gap-1 shadow-md"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            全屏看
+          </button>
         </div>
 
         {saveNotice && (
-          <div className="rounded-2xl bg-[#EEFDF5] border border-[#28A066]/30 px-3.5 py-2 text-xs text-[#1E7A4D] font-semibold">
+          <div className="rounded-2xl bg-[#EEFDF5] border border-[#28A066]/30 px-3.5 py-2 text-xs text-[#1E7A4D] font-semibold animate-pop-in">
             {saveNotice}
           </div>
         )}
 
-        {/* Built-in Course Dance Demo Video Player */}
-        <div className="soft-card p-3 space-y-2">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-bold text-[#3A2E33] flex items-center gap-1.5">
-              <Play className="w-3.5 h-3.5 text-[#F45D7D]" />
-              {course.title} · 高清跟练示范视频
-            </span>
-            <button
-              onClick={() => setShowDemoVideo((v) => !v)}
-              className="text-[11px] text-[#8B6CE8] font-semibold"
-            >
-              {showDemoVideo ? '收起画面' : '展开视频'}
-            </button>
+        {/* Multi-row Category Quick Jump Grid (NO horizontal scroll!) */}
+        <div className="soft-card p-3 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-[#3A2E33]">全部分类（点击直接展开定位）</span>
+            <span className="text-[10px] text-[#8E7F85]">免 VPN 极速播放</span>
           </div>
-          {showDemoVideo && (
-            <video
-              key={course.id}
-              src={courseDemoVideoUrl}
-              controls
-              playsInline
-              autoPlay
-              loop
-              muted
-              className="w-full rounded-2xl bg-[#FFF6F4] max-h-52 object-contain"
-            />
-          )}
+          <div className="grid grid-cols-3 gap-2">
+            {allCategories.map((cat) => {
+              const count = (videosByCategory[cat.id] || []).length;
+              const isOpen = Boolean(expandedMap[cat.id]);
+              return (
+                <button
+                  key={cat.id}
+                  onClick={() => jumpAndExpandCategory(cat.id)}
+                  style={{ backgroundColor: isOpen ? cat.bg : '#FFF9FA', borderColor: isOpen ? `${cat.color}55` : '#FCE7F3' }}
+                  className="rounded-2xl border p-2.5 text-left flex flex-col justify-between gap-1 shadow-2xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-lg leading-none">{cat.emoji}</span>
+                    <span
+                      style={{ color: cat.color, backgroundColor: '#FFFFFF' }}
+                      className="text-[10px] font-bold px-1.5 py-0.5 rounded-full shadow-2xs"
+                    >
+                      {count}条
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-bold text-[#3A2E33] leading-tight line-clamp-1">
+                    {cat.name.split('·')[0].trim()}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {recordedVideoUrl && !isRunning && (
-          <div className="soft-card p-3 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-[#3A2E33]">我的练舞录制回放</span>
-              <button
-                onClick={() => triggerDownloadUrl(recordedVideoUrl, `${course.tag}-我的录制.${recordedExt}`)}
-                className="text-[#F45D7D] font-bold flex items-center gap-1"
-              >
-                <Download className="w-3.5 h-3.5" /> 导出录制
-              </button>
-            </div>
-            <video src={recordedVideoUrl} controls playsInline className="w-full rounded-xl max-h-48 bg-black" />
-          </div>
-        )}
-
-        {/* Live Camera / Pose Stage */}
-        <div className="soft-card p-3 space-y-3">
-          {/* Target Cue Banner */}
-          <div className="rounded-2xl bg-[#FFF6F8] border border-pink-100 px-3 py-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <DemoCoachStickman pose={currentCue.targetPose} />
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-extrabold text-[#F45D7D]">{currentCue.name}</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-white text-[#8B6CE8] font-medium">
-                    <Music className="w-2.5 h-2.5 inline mr-0.5" />
-                    {course.bpm} BPM
-                  </span>
-                </div>
-                <p className="text-[11px] text-[#5A4B50] mt-0.5 leading-snug">{currentCue.tip}</p>
-              </div>
-            </div>
-            <div className="text-right shrink-0">
-              <p className="text-[10px] text-[#8E7F85]">仪态评分</p>
-              <p className="text-xl font-black text-[#35B378]">{score}%</p>
-            </div>
-          </div>
-
-          {/* Camera Viewport */}
-          <div className="relative w-full aspect-[4/3] rounded-2xl overflow-hidden bg-[#231F29] flex items-center justify-center">
-            <video
-              ref={videoRef}
-              playsInline
-              muted
-              className={`w-full h-full object-cover ${useCamera ? 'block' : 'hidden'} -scale-x-100`}
-            />
-            <canvas
-              ref={canvasRef}
-              className={`absolute inset-0 w-full h-full object-cover pointer-events-none ${
-                useCamera ? 'block' : 'hidden'
-              } -scale-x-100`}
-            />
-
-            {!useCamera && (
-              <div className="text-center text-white/90 space-y-2 px-6">
-                <img
-                  src="./images/mascot-hero.jpg"
-                  alt="陪练猫咪"
-                  className="w-24 h-24 rounded-full object-cover mx-auto border-2 border-pink-200 animate-float"
-                />
-                <p className="text-sm font-bold">{course.tag}节拍跟练模式（未开启摄像头）</p>
-                <p className="text-xs text-white/70">跟着上方提示切换动作，也可随时开启右上角摄像头实时纠错~</p>
-              </div>
-            )}
-
-            {useCamera && !isRunning && (
-              <div className="absolute inset-0 bg-[#231F29]/80 flex flex-col items-center justify-center text-white text-center px-6 space-y-2">
-                <Camera className="w-9 h-9 text-[#FF8DA1]" />
-                <p className="text-sm font-bold">古典舞 AI 骨骼实时检测已就绪</p>
-                <p className="text-[11px] text-white/75">
-                  全程本地识别（免 VPN、视频不上传），帮你实时检查沉肩、山膀圆度、托掌高度与重心平衡~
-                </p>
-              </div>
-            )}
-
-            {modelLoading && (
-              <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/65 text-white text-[10px]">
-                加载本地姿态模型中...
-              </div>
-            )}
-
-            {modelReady && isRunning && useCamera && (
+        {/* Expandable Category Accordions with 2-Column Real Human Video Cards */}
+        <div className="space-y-3">
+          {allCategories.map((cat) => {
+            const list = videosByCategory[cat.id] || [];
+            if (list.length === 0) return null;
+            const isOpen = Boolean(expandedMap[cat.id]);
+            return (
               <div
-                className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1 ${
-                  poseStatus === 'good'
-                    ? 'bg-[#35B378] text-white'
-                    : 'bg-[#FF6B8B] text-white'
+                key={cat.id}
+                ref={(el) => {
+                  categoryRefs.current[cat.id] = el;
+                }}
+                className="soft-card overflow-hidden"
+              >
+                {/* Accordion Header */}
+                <button
+                  onClick={() => toggleCategory(cat.id)}
+                  className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left"
+                  style={{ backgroundColor: isOpen ? cat.bg : '#FFFFFF' }}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-9 h-9 rounded-2xl bg-white flex items-center justify-center text-lg shadow-2xs shrink-0">
+                      {cat.emoji}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="text-sm font-extrabold text-[#3A2E33] truncate">{cat.name}</h3>
+                        <span
+                          style={{ color: cat.color }}
+                          className="text-[10px] font-bold bg-white/90 px-2 py-0.5 rounded-full shrink-0"
+                        >
+                          {list.length} 个真人视频
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#7A6B70] truncate mt-0.5">{cat.desc}</p>
+                    </div>
+                  </div>
+                  <span
+                    className={`w-7 h-7 rounded-full bg-white/90 flex items-center justify-center text-[#7A6B70] shrink-0 transition-transform duration-300 ${
+                      isOpen ? 'rotate-180 text-[#F45D7D]' : ''
+                    }`}
+                  >
+                    <ChevronDown className="w-4 h-4" />
+                  </span>
+                </button>
+
+                {/* Expanded 2-Column Real Dancer Grid */}
+                {isOpen && (
+                  <div className="p-3 pt-2.5 bg-white grid grid-cols-2 gap-2.5 animate-pop-in">
+                    {list.map((item) => {
+                      const isSelected = selectedVideo.id === item.id;
+                      return (
+                        <div
+                          key={item.id}
+                          className={`rounded-2xl overflow-hidden border flex flex-col bg-[#FFFBFB] transition ${
+                            isSelected ? 'border-[#FF7E97] ring-2 ring-[#FFE0E8]' : 'border-pink-100/90'
+                          }`}
+                        >
+                          {/* Video Real Cover Thumbnail -> Click to Watch Fullscreen With Sound */}
+                          <button
+                            onClick={() => openFullscreenVideo(item)}
+                            className="relative aspect-[16/10] w-full bg-[#241E2B] overflow-hidden group text-left"
+                          >
+                            {item.thumbUrl ? (
+                              <img
+                                src={item.thumbUrl}
+                                alt={item.title}
+                                loading="lazy"
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#3A2D46] to-[#F45D7D] text-white text-xs font-bold">
+                                🎬 相册视频
+                              </div>
+                            )}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent" />
+
+                            {/* Top-left difficulty pill */}
+                            <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/55 backdrop-blur-xs text-[9px] font-bold text-white">
+                              {item.level}
+                            </span>
+
+                            {/* Top-right Fullscreen badge */}
+                            <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/50 backdrop-blur-xs text-white flex items-center justify-center">
+                              <Maximize2 className="w-3 h-3" />
+                            </span>
+
+                            {/* Center Play Icon */}
+                            <span className="absolute inset-0 flex items-center justify-center">
+                              <span className="w-9 h-9 rounded-full bg-white/90 text-[#F45D7D] flex items-center justify-center shadow-md">
+                                <Play className="w-4 h-4 fill-current ml-0.5" />
+                              </span>
+                            </span>
+
+                            {/* Bottom-right Audio + Duration */}
+                            <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/65 text-[9px] font-semibold text-white flex items-center gap-1">
+                              <Volume2 className="w-2.5 h-2.5 text-[#FCE3A6]" />
+                              {formatDuration(item.durationSec)}
+                            </span>
+                          </button>
+
+                          {/* Card Footer */}
+                          <div className="p-2 flex-1 flex flex-col justify-between gap-1.5">
+                            <button
+                              onClick={() => openFullscreenVideo(item)}
+                              className="text-left"
+                            >
+                              <p className="text-[11px] font-bold text-[#3A2E33] leading-snug line-clamp-2">
+                                {item.title}
+                              </p>
+                            </button>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] text-[#8E7F85] truncate">
+                                {item.tag} · {item.bpm} BPM
+                              </span>
+                              <button
+                                onClick={() => handleSaveVideoToPhone(item)}
+                                className="p-1 rounded-full bg-[#FFF2F5] text-[#F45D7D] shrink-0"
+                                title="保存到手机相册"
+                              >
+                                <Download className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Collapsible AI Camera Pose Coach Section */}
+        <div ref={aiPanelRef} className="soft-card overflow-hidden">
+          <button
+            onClick={() => setShowAiCoach((v) => !v)}
+            className="w-full px-4 py-3.5 flex items-center justify-between text-left bg-gradient-to-r from-[#FFF7FA] to-[#FFF0F5]"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="w-9 h-9 rounded-2xl bg-[#24293E] text-[#5CE0A0] flex items-center justify-center">
+                <Camera className="w-4 h-4" />
+              </span>
+              <div>
+                <p className="text-sm font-bold text-[#3A2E33]">AI 摄像头实时姿态纠错</p>
+                <p className="text-[11px] text-[#8E7F85]">当前课程：{selectedVideo.title}</p>
+              </div>
+            </div>
+            <span className={`transition-transform duration-300 text-[#F45D7D] ${showAiCoach ? 'rotate-180' : ''}`}>
+              <ChevronDown className="w-5 h-5" />
+            </span>
+          </button>
+
+          {showAiCoach && (
+            <div className="p-3.5 space-y-3 bg-white animate-pop-in">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => setVoiceOn((v) => !v)}
+                    className={`px-2.5 py-1.5 rounded-full border text-xs flex items-center gap-1 ${
+                      voiceOn ? 'bg-[#FFEAF0] border-[#FF7E97] text-[#F45D7D]' : 'bg-white border-pink-100 text-[#8E7F85]'
+                    }`}
+                  >
+                    {voiceOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                    {voiceOn ? '口令：开' : '口令：关'}
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (isRunning) stopCameraAndLoop();
+                      setUseCamera((c) => !c);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-full text-xs font-semibold border flex items-center gap-1 ${
+                      useCamera ? 'bg-[#24293E] text-white border-[#24293E]' : 'bg-white text-[#6B5B61] border-pink-100'
+                    }`}
+                  >
+                    {useCamera ? <Camera className="w-3.5 h-3.5 text-[#5CE0A0]" /> : <CameraOff className="w-3.5 h-3.5" />}
+                    {useCamera ? '摄像头：开' : '摄像头：关'}
+                  </button>
+                </div>
+                <div className="text-right">
+                  <span className="text-[10px] text-[#8E7F85] mr-1">仪态评分</span>
+                  <span className="text-base font-black text-[#35B378]">{score}%</span>
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-[#FFF6F8] border border-pink-100 px-3 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-extrabold text-[#F45D7D]">{currentCue.name}</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-white text-[#8B6CE8] font-medium">
+                      <Music className="w-2.5 h-2.5 inline mr-0.5" />
+                      {selectedVideo.bpm} BPM
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#5A4B50] mt-0.5">{currentCue.tip}</p>
+                </div>
+              </div>
+
+              <div className="relative w-full aspect-[4/3] rounded-2xl overflow-hidden bg-[#231F29] flex items-center justify-center">
+                <video
+                  ref={videoRef}
+                  playsInline
+                  muted
+                  className={`w-full h-full object-cover ${useCamera ? 'block' : 'hidden'} -scale-x-100`}
+                />
+                <canvas
+                  ref={canvasRef}
+                  className={`absolute inset-0 w-full h-full object-cover pointer-events-none ${
+                    useCamera ? 'block' : 'hidden'
+                  } -scale-x-100`}
+                />
+
+                {!useCamera && (
+                  <div className="text-center text-white/90 space-y-2 px-6">
+                    <img
+                      src="./images/cat-avatar.jpg"
+                      alt="贝和团陪练"
+                      className="w-20 h-20 rounded-full object-cover mx-auto border-2 border-pink-200 animate-float"
+                    />
+                    <p className="text-sm font-bold">纯口令跟练模式</p>
+                    <p className="text-xs text-white/70">可随时打开摄像头启用 AI 实时骨骼姿态评分~</p>
+                  </div>
+                )}
+
+                {useCamera && !isRunning && (
+                  <div className="absolute inset-0 bg-[#231F29]/80 flex flex-col items-center justify-center text-white text-center px-6 space-y-2">
+                    <Camera className="w-8 h-8 text-[#FF8DA1]" />
+                    <p className="text-sm font-bold">AI 骨骼检测已就绪</p>
+                    <p className="text-[11px] text-white/75">本地实时检测沉肩、手臂角度与重心平衡，视频不上传</p>
+                  </div>
+                )}
+
+                {modelLoading && (
+                  <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/65 text-white text-[10px]">
+                    加载本地姿态模型中...
+                  </div>
+                )}
+
+                {modelReady && isRunning && useCamera && (
+                  <div
+                    className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1 ${
+                      poseStatus === 'good' ? 'bg-[#35B378] text-white' : 'bg-[#FF6B8B] text-white'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {poseStatus === 'good' ? '身段标准' : '微调姿势'}
+                  </div>
+                )}
+
+                {isRunning && (
+                  <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/55 text-white text-[11px] font-semibold">
+                    {formatDuration(elapsedSec)} · 计数 {reps}
+                  </div>
+                )}
+              </div>
+
+              <div
+                className={`rounded-2xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 border ${
+                  poseStatus === 'adjust'
+                    ? 'bg-[#FFF1F4] border-pink-200 text-[#D93B5C]'
+                    : 'bg-[#E9F9F1] border-emerald-200 text-[#238758]'
                 }`}
               >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                {poseStatus === 'good' ? '身段标准' : '微调姿势'}
+                <Activity className="w-4 h-4 shrink-0" />
+                <span>{coachText}</span>
               </div>
-            )}
 
-            {isRunning && (
-              <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/55 text-white text-[11px] font-semibold">
-                {Math.floor(elapsedSec / 60)}:{String(elapsedSec % 60).padStart(2, '0')} · 计数 {reps}
+              {cameraError && (
+                <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3 text-[11px] text-amber-800">
+                  {cameraError}
+                </div>
+              )}
+
+              <input
+                ref={videoInputRef}
+                type="file"
+                accept="video/*"
+                onChange={handleVideoFileAnalyze}
+                className="hidden"
+              />
+
+              <div className="flex items-center gap-2">
+                {!isRunning ? (
+                  <button
+                    onClick={handleStartAiCoach}
+                    className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-sm"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    {useCamera ? '开启摄像头并开始纠错' : '开始口令跟练'}
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleStopAndSave}
+                    className="flex-1 py-3 rounded-2xl bg-[#24293E] text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-sm"
+                  >
+                    <Square className="w-4 h-4 fill-current" />
+                    结束并打卡保存
+                  </button>
+                )}
+                <button
+                  onClick={() => videoInputRef.current?.click()}
+                  className="px-3.5 py-3 rounded-2xl bg-[#FFF6F8] border border-pink-100 text-[#F45D7D] text-xs font-semibold flex items-center gap-1"
+                >
+                  <Upload className="w-4 h-4" />
+                  测视频
+                </button>
               </div>
-            )}
-          </div>
 
-          {/* Live AI Coaching Bubble */}
-          <div
-            className={`rounded-2xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 border ${
-              poseStatus === 'adjust'
-                ? 'bg-[#FFF1F4] border-pink-200 text-[#D93B5C]'
-                : 'bg-[#E9F9F1] border-emerald-200 text-[#238758]'
-            }`}
-          >
-            <Activity className="w-4 h-4 shrink-0" />
-            <span>{coachText}</span>
-          </div>
-
-          {cameraError && (
-            <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3 text-[11px] text-amber-800 space-y-2">
-              <p>{cameraError}</p>
-              <button
-                onClick={() => videoInputRef.current?.click()}
-                className="px-3 py-1.5 rounded-full bg-amber-500 text-white font-semibold inline-flex items-center gap-1"
-              >
-                <Upload className="w-3.5 h-3.5" /> 上传练舞视频进行 AI 姿态检测
-              </button>
+              {recordedVideoUrl && !isRunning && (
+                <div className="pt-2 space-y-2 border-t border-pink-50">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-[#3A2E33]">我的练舞录制回放</span>
+                    <a
+                      href={recordedVideoUrl}
+                      download={`${selectedVideo.tag}-我的录制.${recordedExt}`}
+                      className="text-[#F45D7D] font-bold flex items-center gap-1"
+                    >
+                      <Download className="w-3.5 h-3.5" /> 导出录制
+                    </a>
+                  </div>
+                  <video src={recordedVideoUrl} controls playsInline className="w-full rounded-xl max-h-48 bg-black" />
+                </div>
+              )}
             </div>
           )}
-
-          <input
-            ref={videoInputRef}
-            type="file"
-            accept="video/*"
-            onChange={handleVideoFileAnalyze}
-            className="hidden"
-          />
-
-          {/* Controls */}
-          <div className="flex items-center gap-2">
-            {!isRunning ? (
-              <button
-                onClick={handleStart}
-                className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.99] transition"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                {useCamera ? '开启摄像头并开始指导' : '开始无摄像头跟练'}
-              </button>
-            ) : (
-              <button
-                onClick={handleStopAndSave}
-                className="flex-1 py-3 rounded-2xl bg-[#24293E] text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.99] transition"
-              >
-                <Square className="w-4 h-4 fill-current" />
-                结束并保存练习记录
-              </button>
-            )}
-            <button
-              onClick={() => videoInputRef.current?.click()}
-              className="px-3.5 py-3 rounded-2xl bg-[#FFF6F8] border border-pink-100 text-[#F45D7D] text-xs font-semibold flex items-center gap-1"
-              title="上传一段练舞视频让 AI 检查动作对不对"
-            >
-              <Upload className="w-4 h-4" />
-              测视频
-            </button>
-          </div>
         </div>
 
-        {/* Workout Stats & History */}
+        {/* Workout History Stats */}
         <div className="soft-card p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-[#3A2E33] flex items-center gap-1.5">
               <Flame className="w-4 h-4 text-[#F28C48]" />
-              我的古典舞与运动打卡
+              我的舞蹈与运动打卡
             </h3>
             <span className="text-[11px] text-[#8E7F85]">
               累计 {totalMins} 分钟 · {totalKcal} 千卡
             </span>
           </div>
-          <div className="space-y-2">
-            {records.slice(0, 4).map((r) => (
-              <div key={r.id} className="flex items-center justify-between text-xs py-1.5 border-b border-pink-50 last:border-0">
-                <div>
-                  <p className="font-semibold text-[#3A2E33]">{r.courseTitle}</p>
-                  <p className="text-[10px] text-[#8E7F85]">
-                    {r.date} · {r.durationSec}秒 · 计数 {r.reps}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <span className="inline-flex items-center gap-0.5 text-[#35B378] font-bold">
-                    <Award className="w-3.5 h-3.5" /> {r.score}%
+          {records.length === 0 ? (
+            <p className="text-xs text-[#8E7F85] text-center py-3">点开上方真人视频跳完第一支舞吧~</p>
+          ) : (
+            <div className="space-y-2">
+              {records.slice(0, 5).map((r) => (
+                <div key={r.id} className="rounded-xl bg-[#FFF8F6] px-3 py-2 flex items-center justify-between text-xs">
+                  <div className="min-w-0">
+                    <p className="font-bold text-[#3A2E33] truncate">{r.courseTitle}</p>
+                    <p className="text-[10px] text-[#8E7F85]">
+                      {r.date} · {formatDuration(r.durationSec)} · 燃脂 {r.calories} kcal
+                    </p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-[#E7F8F0] text-[#28A066] font-bold flex items-center gap-0.5 shrink-0">
+                    <Award className="w-3 h-3" /> {r.score}%
                   </span>
-                  <p className="text-[10px] text-[#F28C48]">{r.calories} kcal</p>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
+
+      {/* FULL-SCREEN IMMERSIVE REAL-HUMAN SOUND-ON VIDEO PLAYER */}
+      {fullscreenVideo && (
+        <div className="fixed inset-0 z-[90] bg-black flex flex-col justify-between animate-pop-in">
+          {/* Top Floating Bar */}
+          <div className="pt-safe px-3 pb-2.5 bg-gradient-to-b from-black/85 via-black/50 to-transparent flex items-center justify-between gap-2 z-10">
+            <button
+              onClick={() => setFullscreenVideo(null)}
+              className="w-9 h-9 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center shrink-0"
+              title="退出全屏"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="flex-1 min-w-0 text-center">
+              <p className="text-xs font-bold text-white truncate">{fullscreenVideo.title}</p>
+              <p className="text-[10px] text-white/75 flex items-center justify-center gap-1.5">
+                <span>{fullscreenVideo.tag}</span>
+                <span>·</span>
+                <span>{fullscreenVideo.level}</span>
+                <span>·</span>
+                <span className={fsMuted ? 'text-white/50' : 'text-[#FCE3A6] font-semibold'}>
+                  {fsMuted ? '🔇 已静音' : '🔊 原声/音乐已开'}
+                </span>
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={enterNativeFullscreen}
+                className="px-2.5 py-1.5 rounded-full bg-white/15 backdrop-blur-md text-white text-[11px] font-semibold flex items-center gap-1"
+                title="系统原生横屏全屏"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                横屏
+              </button>
+              <button
+                onClick={() => handleSaveVideoToPhone(fullscreenVideo)}
+                className="w-9 h-9 rounded-full bg-white/15 backdrop-blur-md text-[#FCE3A6] flex items-center justify-center"
+                title="保存到手机相册"
+              >
+                <Download className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Center Fullscreen Video Viewport */}
+          <div
+            onClick={toggleFsPlay}
+            className="relative flex-1 w-full flex items-center justify-center overflow-hidden bg-black"
+          >
+            <video
+              ref={fsVideoRef}
+              key={fullscreenVideo.id}
+              src={fullscreenVideo.videoUrl}
+              poster={fullscreenVideo.thumbUrl || undefined}
+              playsInline
+              autoPlay
+              loop={fsLoop}
+              muted={fsMuted}
+              preload="auto"
+              onLoadStart={() => {
+                setFsLoading(true);
+                setFsError(null);
+              }}
+              onCanPlay={() => setFsLoading(false)}
+              onPlaying={() => {
+                setFsLoading(false);
+                setFsPlaying(true);
+              }}
+              onPause={() => setFsPlaying(false)}
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                if (v.duration && Number.isFinite(v.duration)) setFsDuration(v.duration);
+                v.playbackRate = fsRate;
+                v.muted = fsMuted;
+              }}
+              onTimeUpdate={(e) => setFsTime(e.currentTarget.currentTime)}
+              onError={() => {
+                setFsLoading(false);
+                setFsError('视频正在加载或网络波动，请稍候点击重试');
+              }}
+              className={`w-full h-full object-contain transition-transform duration-300 ${
+                fsMirrored ? '-scale-x-100' : ''
+              }`}
+            />
+
+            {/* Status Badges inside player */}
+            <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap gap-1.5">
+              {fsMirrored && (
+                <span className="px-2.5 py-1 rounded-full bg-[#FF6B93]/85 text-white text-[10px] font-bold">
+                  🪞 镜像跟跳中
+                </span>
+              )}
+              {fsRate !== 1.0 && (
+                <span className="px-2.5 py-1 rounded-full bg-[#8B6CE8]/85 text-white text-[10px] font-bold">
+                  ⏱️ {fsRate}x 倍速
+                </span>
+              )}
+            </div>
+
+            {fsLoading && !fsError && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30">
+                <div className="px-4 py-2 rounded-full bg-black/70 text-white text-xs font-semibold">
+                  正在缓冲高清真人视频...
+                </div>
+              </div>
+            )}
+
+            {!fsPlaying && !fsLoading && !fsError && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <span className="w-16 h-16 rounded-full bg-black/55 backdrop-blur-md border border-white/30 text-white flex items-center justify-center shadow-xl">
+                  <Play className="w-8 h-8 fill-current ml-1" />
+                </span>
+              </div>
+            )}
+
+            {fsError && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute inset-0 flex flex-col items-center justify-center bg-black/75 px-6 text-center space-y-3"
+              >
+                <p className="text-xs text-white/90">{fsError}</p>
+                <button
+                  onClick={() => openFullscreenVideo(fullscreenVideo)}
+                  className="px-4 py-2 rounded-full bg-[#FF6B93] text-white text-xs font-bold"
+                >
+                  重新加载视频
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Fullscreen Control Console */}
+          <div className="px-4 pt-3 pb-safe bg-gradient-to-t from-black/95 via-black/80 to-transparent space-y-3 z-10">
+            <p className="text-[11px] text-white/75 text-center line-clamp-1">{fullscreenVideo.desc}</p>
+
+            {/* Scrubbable Progress Bar */}
+            <div className="flex items-center gap-2.5 text-[11px] text-white/80 font-mono">
+              <span className="w-9 text-right">{formatDuration(fsTime)}</span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, fsDuration)}
+                step={0.1}
+                value={Math.min(fsTime, Math.max(1, fsDuration))}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setFsTime(val);
+                  if (fsVideoRef.current) fsVideoRef.current.currentTime = val;
+                }}
+                className="flex-1 accent-[#FF6B93] h-1.5 rounded-full cursor-pointer"
+              />
+              <span className="w-9">{formatDuration(fsDuration)}</span>
+            </div>
+
+            {/* Transport Row: Prev / Play-Pause / Next */}
+            <div className="flex items-center justify-center gap-8">
+              <button
+                onClick={() => switchFullscreenSibling(-1)}
+                className="w-11 h-11 rounded-full bg-white/12 text-white flex items-center justify-center"
+                title="上一支"
+              >
+                <SkipBack className="w-5 h-5" />
+              </button>
+              <button
+                onClick={toggleFsPlay}
+                className="w-14 h-14 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white flex items-center justify-center shadow-[0_6px_24px_rgba(244,93,125,0.55)]"
+                title={fsPlaying ? '暂停' : '播放'}
+              >
+                {fsPlaying ? <Pause className="w-6 h-6 fill-current" /> : <Play className="w-6 h-6 fill-current ml-0.5" />}
+              </button>
+              <button
+                onClick={() => switchFullscreenSibling(1)}
+                className="w-11 h-11 rounded-full bg-white/12 text-white flex items-center justify-center"
+                title="下一支"
+              >
+                <SkipForward className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Pro Dancer Tool Pills */}
+            <div className="grid grid-cols-5 gap-1.5 pt-0.5">
+              <button
+                onClick={() => setFsMuted((m) => !m)}
+                className={`py-2 rounded-2xl text-[10px] font-bold flex flex-col items-center gap-1 ${
+                  !fsMuted ? 'bg-[#FCE3A6]/20 text-[#FCE3A6] border border-[#FCE3A6]/40' : 'bg-white/10 text-white/75'
+                }`}
+              >
+                {fsMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                <span>{fsMuted ? '已静音' : '声音开'}</span>
+              </button>
+
+              <button
+                onClick={() => setFsMirrored((m) => !m)}
+                className={`py-2 rounded-2xl text-[10px] font-bold flex flex-col items-center gap-1 ${
+                  fsMirrored ? 'bg-[#FF6B93]/25 text-[#FF9BB3] border border-[#FF6B93]/50' : 'bg-white/10 text-white/80'
+                }`}
+              >
+                <FlipHorizontal2 className="w-4 h-4" />
+                <span>{fsMirrored ? '镜像中' : '镜像'}</span>
+              </button>
+
+              <button
+                onClick={cycleRate}
+                className={`py-2 rounded-2xl text-[10px] font-bold flex flex-col items-center gap-1 ${
+                  fsRate !== 1.0 ? 'bg-[#8B6CE8]/30 text-[#C4B5FD] border border-[#8B6CE8]/50' : 'bg-white/10 text-white/80'
+                }`}
+              >
+                <Gauge className="w-4 h-4" />
+                <span>{fsRate}x 速</span>
+              </button>
+
+              <button
+                onClick={() => setFsLoop((l) => !l)}
+                className={`py-2 rounded-2xl text-[10px] font-bold flex flex-col items-center gap-1 ${
+                  fsLoop ? 'bg-[#35B378]/25 text-[#6EE7B7] border border-[#35B378]/40' : 'bg-white/10 text-white/75'
+                }`}
+              >
+                <Repeat className="w-4 h-4" />
+                <span>{fsLoop ? '循环开' : '单次'}</span>
+              </button>
+
+              <button
+                onClick={jumpToAiCoachFromPlayer}
+                className="py-2 rounded-2xl text-[10px] font-bold flex flex-col items-center gap-1 bg-white/10 text-white/85"
+              >
+                <Camera className="w-4 h-4 text-[#5CE0A0]" />
+                <span>AI纠错</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

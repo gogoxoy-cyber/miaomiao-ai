@@ -1,25 +1,26 @@
-import React, { useRef, useState } from 'react';
-import { Activity, CalendarDays, Camera, CheckSquare, Moon, Send, Sparkles, Utensils, Wallet, Wifi } from 'lucide-react';
-import { AiConfig, ChatMessage, DailyStepsRecord, LedgerEntry, MemoryItem, SleepRecord, TodoItem, UserProfile } from '../types';
+import React, { useState } from 'react';
+import { Activity, CalendarDays, Camera, CheckSquare, MessageCircle, Moon, Salad, Sparkles, Utensils, Wallet, Wifi } from 'lucide-react';
+import { AiConfig, DailyStepsRecord, LedgerEntry, MemoryItem, NutritionEntry, SleepRecord, TodoItem, UserProfile } from '../types';
 
 interface HomeViewProps {
   profile: UserProfile;
   aiConfig: AiConfig;
-  messages: ChatMessage[];
   memories: MemoryItem[];
   ledgerEntries: LedgerEntry[];
   todos: TodoItem[];
   sleepRecords: SleepRecord[];
   stepsRecords: DailyStepsRecord[];
-  isSending: boolean;
+  nutritionEntries: NutritionEntry[];
   onSendMessage: (text: string) => void;
   onFeedRice: () => void;
+  onOpenQuickChat: () => void;
   onOpenReport: () => void;
   onOpenLedger: () => void;
   onOpenDance: () => void;
   onOpenTodos: () => void;
   onOpenSleep: () => void;
   onOpenCare: () => void;
+  onOpenNutrition: () => void;
   onToggleTodo: (id: string) => void;
   onOpenAiSettings: () => void;
 }
@@ -35,28 +36,27 @@ const PET_LINES = [
 export const HomeView: React.FC<HomeViewProps> = ({
   profile,
   aiConfig,
-  messages,
   memories,
   ledgerEntries,
   todos,
   sleepRecords,
   stepsRecords,
-  isSending,
+  nutritionEntries,
   onSendMessage,
   onFeedRice,
+  onOpenQuickChat,
   onOpenReport,
   onOpenLedger,
   onOpenDance,
   onOpenTodos,
   onOpenSleep,
   onOpenCare,
+  onOpenNutrition,
   onToggleTodo,
   onOpenAiSettings,
 }) => {
-  const [input, setInput] = useState('');
-  const [petSpeech, setPetSpeech] = useState('我会好好陪着你的，不需要开 VPN 也能随时找到我呀~');
+  const [petSpeech, setPetSpeech] = useState('我会好好陪着你的，今天想记账、看睡眠，还是去跳支舞呀~');
   const [feedBounce, setFeedBounce] = useState(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
 
   const handlePetTap = () => {
     const next = PET_LINES[Math.floor(Math.random() * PET_LINES.length)];
@@ -70,12 +70,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
     setTimeout(() => setFeedBounce(false), 600);
   };
 
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim() || isSending) return;
-    onSendMessage(input.trim());
-    setInput('');
-    setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
+  const handleQuickPrompt = (chip: string) => {
+    onOpenQuickChat();
+    onSendMessage(chip);
   };
 
   const isLive = aiConfig.provider !== 'demo' && (Boolean(aiConfig.apiKey) || aiConfig.provider === 'custom');
@@ -93,7 +90,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </span>
           </h1>
           <p className="text-[11px] text-[#8E7F85]">
-            已吃白饭 {profile.riceBowls} 碗 · 记住 {memories.length} 件事 · 消耗 {profile.tokensUsed} Token
+            已吃白饭 {profile.riceBowls} 碗 · 记住 {memories.length} 件事
           </p>
         </div>
         <div className="flex items-center gap-1.5">
@@ -137,7 +134,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="bg-white/95 rounded-2xl rounded-tl-sm px-3 py-2 text-xs text-[#4E3F45] leading-relaxed shadow-xs">
             {petSpeech}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center flex-wrap gap-1.5">
             <button
               onClick={handleFeed}
               className="px-2.5 py-1 rounded-full bg-white text-[11px] font-semibold text-[#F45D7D] shadow-xs flex items-center gap-1 active:scale-95 transition"
@@ -145,10 +142,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <Utensils className="w-3 h-3" /> 喂白饭 🍚
             </button>
             <button
-              onClick={onOpenAiSettings}
-              className="px-2.5 py-1 rounded-full bg-white/80 text-[11px] text-[#7A6B70] hover:text-[#F45D7D]"
+              onClick={onOpenQuickChat}
+              className="px-2.5 py-1 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-[11px] font-semibold shadow-xs flex items-center gap-1 active:scale-95 transition"
             >
-              {isLive ? `模型：${aiConfig.model}` : '配置 DeepSeek/Kimi ↗'}
+              <MessageCircle className="w-3 h-3" /> 找猫咪聊
+            </button>
+            <button
+              onClick={onOpenAiSettings}
+              className="px-2 py-1 rounded-full bg-white/80 text-[10px] text-[#7A6B70] hover:text-[#F45D7D]"
+            >
+              {isLive ? `${aiConfig.model}` : '配置 AI ↗'}
             </button>
           </div>
         </div>
@@ -164,8 +167,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
         const remain = Math.max(0, safeBudget - monthExp);
         const doneTodos = todos.filter((t) => t.done).length;
         const nextTodo = todos.find((t) => !t.done);
-        const latestSleep = sleepRecords[0]?.score || 88;
+        const latestSleep = sleepRecords[0]?.score;
         const todaySteps = stepsRecords[0]?.steps ?? 0;
+        const todayDate = new Date().toISOString().slice(0, 10);
+        const todayMeals = nutritionEntries.filter((n) => n.date === todayDate);
+        const todayKcal = todayMeals.reduce((s, n) => s + n.calories, 0);
+        const todayProtein = todayMeals.reduce((s, n) => s + n.protein, 0);
         return (
           <div className="space-y-2">
             <div className="rounded-2xl bg-gradient-to-r from-[#FFF9E6] to-[#FFF2CF] border-[1.5px] border-[#3A2E33]/20 px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-xs">
@@ -181,6 +188,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 传图 / 记一笔
               </button>
             </div>
+
+            {/* Nutrition Quick Banner */}
+            <button
+              onClick={onOpenNutrition}
+              className="w-full rounded-2xl bg-gradient-to-r from-[#FFF6EE] to-[#FFEFF4] border border-orange-100/90 px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-xs text-left active:scale-[0.99] transition"
+            >
+              <div>
+                <p className="text-[11px] text-[#B86327] font-semibold flex items-center gap-1">
+                  <Salad className="w-3.5 h-3.5 text-[#28A066]" /> 营养记录 · 拍餐食分析营养
+                </p>
+                <p className="text-xs font-extrabold text-[#3A2E33] mt-0.5">
+                  {todayMeals.length > 0
+                    ? `今日 ${todayKcal} kcal · 蛋白 ${todayProtein}g · 已记 ${todayMeals.length} 餐`
+                    : '把每天吃的拍给我，分析食材与营养 ›'}
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-gradient-to-r from-[#FF8B5E] to-[#F45D7D] text-white text-[11px] font-bold shrink-0">
+                📸 拍一餐
+              </span>
+            </button>
 
             <div className="grid grid-cols-2 gap-2">
               <div className="soft-card px-3 py-2 flex items-center justify-between gap-1.5">
@@ -209,7 +236,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <Moon className="w-3 h-3 text-[#8B6CE8]" /> 苹果健康 · 睡眠/步数
                   </p>
                   <p className="text-xs font-extrabold text-[#3A2E33]">
-                    {latestSleep}分 · {todaySteps.toLocaleString()}步
+                    {latestSleep != null ? `${latestSleep}分` : '待同步'} · {todaySteps.toLocaleString()}步
                   </p>
                 </div>
                 <span className="text-xs font-bold text-[#8B6CE8]">&gt;</span>
@@ -245,7 +272,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         );
       })()}
 
-      {/* Quick Prompt Chips */}
+      {/* Quick Prompt Chips (tap to ask AI via bottom mascot modal) */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
         {[
           '今天喝冰拿铁花了28元',
@@ -255,67 +282,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
         ].map((chip) => (
           <button
             key={chip}
-            onClick={() => onSendMessage(chip)}
+            onClick={() => handleQuickPrompt(chip)}
             className="shrink-0 px-3 py-1.5 rounded-full bg-white border border-pink-100 text-[11px] text-[#6B5B61] hover:border-[#FF7E97] hover:text-[#F45D7D] transition"
           >
             ✨ {chip}
           </button>
         ))}
       </div>
-
-      {/* Chat Stream */}
-      <div className="soft-card p-3.5 min-h-[200px] max-h-[245px] overflow-y-auto space-y-3">
-        {messages.map((msg) => (
-          <div
-            key={msg.id}
-            className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
-          >
-            <div
-              className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
-                msg.role === 'user'
-                  ? 'bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white rounded-br-sm shadow-xs'
-                  : 'bg-[#FFF5F7] text-[#3A2E33] rounded-bl-sm border border-pink-100/60'
-              }`}
-            >
-              {msg.content}
-            </div>
-            <div className="flex items-center gap-2 mt-1 px-1">
-              <span className="text-[10px] text-[#B0A1A7]">{msg.timestamp}</span>
-              {msg.extractedCount && msg.extractedCount > 0 ? (
-                <span className="text-[10px] text-[#F45D7D] bg-[#FFEAF0] px-1.5 py-0.5 rounded-full flex items-center gap-0.5">
-                  <Sparkles className="w-2.5 h-2.5" /> 已同步 {msg.extractedCount} 条记忆
-                </span>
-              ) : null}
-            </div>
-          </div>
-        ))}
-        {isSending && (
-          <div className="flex items-start">
-            <div className="bg-[#FFF5F7] text-[#8E7F85] rounded-2xl rounded-bl-sm px-3.5 py-2 text-xs">
-              大肥鱼喵正在思考并记笔记中... 🐾
-            </div>
-          </div>
-        )}
-        <div ref={bottomRef} />
-      </div>
-
-      {/* Input Bar */}
-      <form onSubmit={submit} className="flex items-center gap-2 bg-white rounded-full p-1.5 pl-4 shadow-sm border border-pink-100">
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="跟猫咪聊聊今天的事，或直接记一条习惯..."
-          className="flex-1 text-sm bg-transparent focus:outline-none text-[#3A2E33] placeholder:text-[#B5A4AA]"
-        />
-        <button
-          type="submit"
-          disabled={!input.trim() || isSending}
-          className="w-9 h-9 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white flex items-center justify-center disabled:opacity-45 active:scale-95 transition"
-        >
-          <Send className="w-4 h-4" />
-        </button>
-      </form>
     </div>
   );
 };

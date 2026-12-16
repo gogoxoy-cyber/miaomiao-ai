@@ -9,9 +9,11 @@ import {
   Download,
   FlaskConical,
   HelpCircle,
+  MessageCircle,
   Moon,
   Palette,
   Pencil,
+  Salad,
   Sparkles,
   Wallet,
 } from 'lucide-react';
@@ -34,7 +36,11 @@ interface ProfileViewProps {
   onOpenTodos: () => void;
   onOpenSleep: () => void;
   onOpenCare: () => void;
+  onOpenNutrition: () => void;
+  onOpenQuickChat: () => void;
   onJumpLab: () => void;
+  clickFxEnabled: boolean;
+  onToggleClickFx: () => void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -53,7 +59,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenTodos,
   onOpenSleep,
   onOpenCare,
+  onOpenNutrition,
+  onOpenQuickChat,
   onJumpLab,
+  clickFxEnabled,
+  onToggleClickFx,
 }) => {
   const [lanIp, setLanIp] = useState('127.0.0.1');
   const [showPwaModal, setShowPwaModal] = useState(false);
@@ -107,11 +117,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   const tools = [
     { icon: <Wallet className="w-5 h-5 text-[#D98218]" />, label: '记账本', onClick: onOpenLedger },
+    { icon: <Salad className="w-5 h-5 text-[#28A066]" />, label: '营养记录', onClick: onOpenNutrition },
     { icon: <Activity className="w-5 h-5 text-[#F45D7D]" />, label: '古典&女团舞', onClick: onOpenDance },
     { icon: <CheckSquare className="w-5 h-5 text-[#35B378]" />, label: '待办清单', onClick: onOpenTodos },
     { icon: <Moon className="w-5 h-5 text-[#8B6CE8]" />, label: '睡眠评分', onClick: onOpenSleep },
     { icon: <Sparkles className="w-5 h-5 text-[#F45D7D]" />, label: '护理图文馆', onClick: onOpenCare },
     { icon: <Calendar className="w-5 h-5 text-[#F45D7D]" />, label: '周报报告', onClick: onOpenReport },
+    { icon: <MessageCircle className="w-5 h-5 text-[#FF7E97]" />, label: 'AI 聊天', onClick: onOpenQuickChat },
   ];
 
   const badges = [
@@ -183,10 +195,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </div>
 
-      {/* My Tools 3x2 Grid */}
+      {/* My Tools 4x2 Grid */}
       <div className="soft-card p-4 space-y-3">
         <h2 className="text-sm font-bold text-[#3A2E33]">我的工具</h2>
-        <div className="grid grid-cols-3 gap-y-4 gap-x-2">
+        <div className="grid grid-cols-4 gap-y-4 gap-x-2">
           {tools.map((t) => (
             <button
               key={t.label}
@@ -223,6 +235,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
       {/* Bottom List */}
       <div className="soft-card divide-y divide-pink-50">
+        <button
+          onClick={onToggleClickFx}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-xs text-[#4E3F45]"
+        >
+          <span className="flex items-center gap-2.5">
+            <Sparkles className="w-4 h-4 text-[#F45D7D]" />
+            点击动画与星光特效
+          </span>
+          <span
+            className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+              clickFxEnabled ? 'bg-[#FFEAF0] text-[#F45D7D]' : 'bg-gray-100 text-[#8E7F85]'
+            }`}
+          >
+            {clickFxEnabled ? '已开启 ✨' : '已关闭'}
+          </span>
+        </button>
         {[
           {
             icon: <HelpCircle className="w-4 h-4 text-[#8E7F85]" />,
@@ -231,10 +259,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           },
           {
             icon: <Sparkles className="w-4 h-4 text-[#F45D7D]" />,
-            label: '关于大肥鱼喵 AI 助手',
+            label: '关于贝和团 AI 助手',
             onClick: () =>
               setInfoModal(
-                '结合「大肥鱼」电子宠物互动 + 治愈系记忆中心 + 习惯实验室，支持 DeepSeek / 通义千问 / Kimi / 智谱等国内大模型直连，在 iPhone 上无需 VPN 即可使用。'
+                '贝和团集成治愈系记忆中心、习惯实验室、记账本、苹果健康睡眠与步数同步，以及真人有声舞蹈跟练，在 iPhone 上无需 VPN 即可流畅使用。'
               ),
           },
         ].map((item) => (
@@ -377,7 +405,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </button>
               <button
                 onClick={() => {
-                  onUpdateProfile({ name: draftName || '喵喵少女', petName: draftPet || '大肥鱼喵' });
+                  onUpdateProfile({ name: draftName || '贝和团主人', petName: draftPet || '贝和团' });
                   setShowEditName(false);
                 }}
                 className="flex-1 py-2.5 rounded-xl bg-[#FF7E97] text-white text-xs font-semibold"

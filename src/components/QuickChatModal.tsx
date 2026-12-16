@@ -1,23 +1,95 @@
-import React, { useState } from 'react';
-import { Mic, Send, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronRight,
+  History,
+  ImagePlus,
+  MessageSquarePlus,
+  Mic,
+  Salad,
+  Send,
+  Sparkles,
+  Trash2,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { AiConfig, ChatSession } from '../types';
+import { compressImageFileToDataUrl } from '../utils/standaloneAi';
 
 interface QuickChatModalProps {
   petName: string;
+  aiConfig: AiConfig;
   isSending: boolean;
-  lastReply?: string;
-  onSend: (text: string) => Promise<void>;
+  sessions: ChatSession[];
+  activeSessionId: string;
+  onSelectSession: (id: string) => void;
+  onCreateSession: () => void;
+  onDeleteSession: (id: string) => void;
+  onSend: (text: string, images?: string[]) => Promise<void>;
+  onOpenTodos: () => void;
+  onOpenLedger: () => void;
+  onOpenNutrition: () => void;
   onClose: () => void;
 }
 
+const STARTER_CHIPS = [
+  '帮我加个明天晚上8点练古典舞的待办',
+  '帮我记一笔刚买咖啡花了28元',
+  '帮我分析一下今天怎么吃更健康',
+  '提醒我睡前半小时放下手机',
+];
+
 export const QuickChatModal: React.FC<QuickChatModalProps> = ({
   petName,
+  aiConfig,
   isSending,
-  lastReply,
+  sessions,
+  activeSessionId,
+  onSelectSession,
+  onCreateSession,
+  onDeleteSession,
   onSend,
+  onOpenTodos,
+  onOpenLedger,
+  onOpenNutrition,
   onClose,
 }) => {
   const [text, setText] = useState('');
+  const [pendingImages, setPendingImages] = useState<string[]>([]);
+  const [uploadingImg, setUploadingImg] = useState(false);
   const [listening, setListening] = useState(false);
+  const [showSessions, setShowSessions] = useState(false);
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  const activeSession =
+    sessions.find((s) => s.id === activeSessionId) || sessions[0];
+  const messages = activeSession?.messages || [];
+  const isLive =
+    aiConfig.provider !== 'demo' && (Boolean(aiConfig.apiKey) || aiConfig.provider === 'custom');
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, isSending, activeSessionId]);
+
+  const handlePickImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setUploadingImg(true);
+    try {
+      const remaining = Math.max(0, 4 - pendingImages.length);
+      const selected = files.slice(0, remaining);
+      const compressed = await Promise.all(
+        selected.map((f) => compressImageFileToDataUrl(f, 1024, 0.82))
+      );
+      setPendingImages((prev) => [...prev, ...compressed].slice(0, 4));
+    } finally {
+      setUploadingImg(false);
+      e.target.value = '';
+    }
+  };
 
   const startVoice = () => {
     const SpeechRec =
@@ -26,7 +98,7 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
       (window as unknown as { SpeechRecognition?: new () => unknown }).SpeechRecognition;
 
     if (!SpeechRec) {
-      setText('今天下午三点喝了一杯冰美式');
+      setText((prev) => prev || '帮我加个今晚9点拉伸放松的待办');
       return;
     }
 
@@ -48,67 +120,408 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!text.trim() || isSending) return;
+    if ((!text.trim() && pendingImages.length === 0) || isSending) return;
     const msg = text.trim();
+    const imgs = pendingImages.length > 0 ? [...pendingImages] : undefined;
     setText('');
-    await onSend(msg);
+    setPendingImages([]);
+    await onSend(msg, imgs);
+  };
+
+  const handleQuickSend = async (chip: string) => {
+    if (isSending) return;
+    await onSend(chip);
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-end sm:items-center justify-center p-4">
-      <div className="w-full max-w-md bg-gradient-to-b from-[#FFF8F6] to-white rounded-3xl p-5 space-y-4 shadow-2xl border border-pink-100">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <img src="./images/cat-avatar.jpg" alt={petName} className="w-10 h-10 rounded-full object-cover border border-pink-200" />
-            <div>
-              <h3 className="text-sm font-bold text-[#3A2E33] flex items-center gap-1">
-                呼叫 {petName} <Sparkles className="w-3.5 h-3.5 text-[#F45D7D]" />
-              </h3>
-              <p className="text-[11px] text-[#8E7F85]">随手记一句话，自动帮你分类记忆与实验室</p>
+    <div className="fixed inset-0 z-50 bg-gradient-to-b from-[#FFF9F7] via-[#FFF4F7] to-[#FFF0F4] flex justify-center animate-pop-in">
+      <div className="w-full max-w-md h-dvh flex flex-col relative">
+        {/* Top Bar */}
+        <header className="px-4 pt-safe pb-2.5 bg-white/90 backdrop-blur-md border-b border-pink-100/80 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="./images/cat-avatar.jpg"
+              alt={petName}
+              className="w-9 h-9 rounded-full object-cover border-2 border-[#FFD2DC] shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h3 className="text-sm font-extrabold text-[#3A2E33] truncate">
+                  {activeSession?.title || `${petName} AI 聊天`}
+                </h3>
+                <Sparkles className="w-3.5 h-3.5 text-[#F45D7D] shrink-0" />
+              </div>
+              <p className="text-[10px] text-[#8E7F85] truncate">
+                {isLive ? 'DeepSeek Flash 看图极速 · 支持发图/加待办' : '本地模式 · 支持加待办与记账'}
+              </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-full bg-white text-[#8E7F85]">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
 
-        {lastReply && (
-          <div className="bg-white rounded-2xl p-3.5 text-xs text-[#4E3F45] leading-relaxed border border-pink-100 shadow-xs">
-            {lastReply}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowSessions((v) => !v)}
+              className={`px-2.5 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1 border transition ${
+                showSessions
+                  ? 'bg-[#FFEAF0] border-[#FF8DA1] text-[#F45D7D]'
+                  : 'bg-white border-pink-100 text-[#5A4B50]'
+              }`}
+              title="切换历史聊天"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>{sessions.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onCreateSession();
+                setShowSessions(false);
+              }}
+              className="px-2.5 py-1.5 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-[11px] font-bold flex items-center gap-1 shadow-xs"
+              title="创建新聊天"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span>新建</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-full bg-[#FFF4F6] text-[#7A6B70]"
+              aria-label="关闭聊天"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Collapsible Sessions Drawer */}
+        {showSessions && (
+          <div className="bg-white/95 backdrop-blur-md border-b border-pink-100 px-4 py-3 space-y-2.5 shadow-md max-h-[45vh] overflow-y-auto shrink-0 animate-pop-in">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#3A2E33]">
+                全部聊天记录（{sessions.length}）
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onCreateSession();
+                  setShowSessions(false);
+                }}
+                className="text-[11px] font-bold text-[#F45D7D] flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FFEAF0]"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" /> 创建新聊天
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {sessions.map((s) => {
+                const isActive = s.id === activeSession?.id;
+                const lastMsg = s.messages[s.messages.length - 1];
+                const preview = lastMsg
+                  ? lastMsg.images?.length
+                    ? `[图片] ${lastMsg.content || '发了一张图片'}`
+                    : lastMsg.content
+                  : '空白对话';
+                return (
+                  <div
+                    key={s.id}
+                    className={`flex items-center gap-2 rounded-2xl px-3 py-2 border transition ${
+                      isActive
+                        ? 'bg-[#FFF3F6] border-[#FF9EB2]'
+                        : 'bg-[#FAF8F9] border-transparent hover:border-pink-100'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectSession(s.id);
+                        setShowSessions(false);
+                      }}
+                      className="flex-1 min-w-0 text-left"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#3A2E33] truncate">{s.title}</span>
+                        <span className="text-[10px] text-[#9A8990] shrink-0">{s.updatedAt}</span>
+                      </div>
+                      <p className="text-[11px] text-[#7A6B70] truncate mt-0.5">{preview}</p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteSession(s.id)}
+                      className="p-1.5 rounded-full text-[#B5A4AA] hover:text-[#F45D7D] hover:bg-white shrink-0"
+                      title="删除此聊天"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <textarea
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            rows={3}
-            placeholder="例如：记住我不喜欢吃香菜 / 今天喝了1杯拿铁，昨晚30分钟睡着..."
-            className="w-full rounded-2xl bg-white border border-pink-100 p-3 text-sm focus:outline-none focus:border-[#FF7E97]"
+        {/* Messages Stream */}
+        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3.5">
+          {messages.map((msg) => (
+            <div
+              key={msg.id}
+              className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+            >
+              {/* Attached Images */}
+              {msg.images && msg.images.length > 0 && (
+                <div
+                  className={`mb-1.5 grid gap-1.5 max-w-[82%] ${
+                    msg.images.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+                  }`}
+                >
+                  {msg.images.map((imgUrl, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => setPreviewImage(imgUrl)}
+                      className="rounded-2xl overflow-hidden border-2 border-white shadow-sm bg-white"
+                    >
+                      <img
+                        src={imgUrl}
+                        alt={`聊天图片 ${i + 1}`}
+                        className={`object-cover ${
+                          msg.images!.length === 1 ? 'max-h-52 w-full' : 'w-28 h-28'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Text Bubble */}
+              {(msg.content || !msg.images?.length) && (
+                <div
+                  className={`max-w-[84%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
+                    msg.role === 'user'
+                      ? 'bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white rounded-br-sm shadow-xs'
+                      : 'bg-white text-[#3A2E33] rounded-bl-sm border border-pink-100/80 shadow-xs'
+                  }`}
+                >
+                  {msg.content}
+                </div>
+              )}
+
+              {/* Inline Action Confirmations (Todos / Nutrition / Ledger / Memory) */}
+              {msg.role === 'assistant' &&
+                ((msg.addedTodos && msg.addedTodos.length > 0) ||
+                  (msg.addedNutrition && msg.addedNutrition.length > 0) ||
+                  (msg.addedLedger && msg.addedLedger.length > 0)) && (
+                  <div className="mt-1.5 space-y-1 max-w-[86%]">
+                    {msg.addedTodos && msg.addedTodos.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenTodos();
+                        }}
+                        className="w-full rounded-xl bg-[#EBFBF3] border border-[#28A066]/25 px-3 py-1.5 text-[11px] text-[#1E7A4D] font-semibold flex items-center justify-between gap-2 text-left"
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#28A066]" />
+                          已加入待办：{msg.addedTodos.join('、')}
+                        </span>
+                        <span className="inline-flex items-center shrink-0 text-[#28A066]">
+                          查看 <ChevronRight className="w-3 h-3" />
+                        </span>
+                      </button>
+                    )}
+
+                    {msg.addedNutrition && msg.addedNutrition.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenNutrition();
+                        }}
+                        className="w-full rounded-xl bg-[#FFF6EB] border border-[#F28C48]/25 px-3 py-1.5 text-[11px] text-[#B85D19] font-semibold flex items-center justify-between gap-2 text-left"
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Salad className="w-3.5 h-3.5 shrink-0 text-[#E07A2E]" />
+                          已记入营养：{msg.addedNutrition.join('、')}
+                        </span>
+                        <span className="inline-flex items-center shrink-0 text-[#E07A2E]">
+                          查看 <ChevronRight className="w-3 h-3" />
+                        </span>
+                      </button>
+                    )}
+
+                    {msg.addedLedger && msg.addedLedger.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenLedger();
+                        }}
+                        className="w-full rounded-xl bg-[#FFF9E6] border border-[#D98218]/25 px-3 py-1.5 text-[11px] text-[#9A5B10] font-semibold flex items-center justify-between gap-2 text-left"
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Wallet className="w-3.5 h-3.5 shrink-0 text-[#D98218]" />
+                          已记入账本：{msg.addedLedger.join('、')}
+                        </span>
+                        <span className="inline-flex items-center shrink-0 text-[#D98218]">
+                          查看 <ChevronRight className="w-3 h-3" />
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+              <div className="flex items-center gap-2 mt-1 px-1">
+                <span className="text-[10px] text-[#B0A1A7]">{msg.timestamp}</span>
+                {msg.extractedCount && msg.extractedCount > 0 ? (
+                  <span className="text-[10px] text-[#F45D7D] bg-[#FFEAF0] px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5">
+                    <Sparkles className="w-2.5 h-2.5" /> 记住 {msg.extractedCount} 条
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          ))}
+
+          {isSending && (
+            <div className="flex items-start">
+              <div className="bg-white text-[#8E7F85] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs border border-pink-100 shadow-xs flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[#F45D7D] animate-spin" />
+                {petName} 正在极速思考中...
+              </div>
+            </div>
+          )}
+
+          {/* Starter chips on fresh conversation */}
+          {messages.length <= 1 && !isSending && (
+            <div className="pt-2 space-y-2">
+              <p className="text-[11px] text-[#9A8990] px-1">试试直接跟我说，或点左下角发照片给我看：</p>
+              <div className="flex flex-wrap gap-1.5">
+                {STARTER_CHIPS.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => handleQuickSend(chip)}
+                    className="px-3 py-1.5 rounded-full bg-white border border-pink-100 text-[11px] text-[#5A4B50] hover:border-[#FF7E97] hover:text-[#F45D7D] shadow-xs"
+                  >
+                    ✨ {chip}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div ref={bottomRef} />
+        </div>
+
+        {/* Bottom Input Dock */}
+        <div className="bg-white/95 backdrop-blur-md border-t border-pink-100 px-3 pt-2.5 pb-safe shrink-0 space-y-2">
+          {/* Pending Image Previews */}
+          {pendingImages.length > 0 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {pendingImages.map((img, idx) => (
+                <div key={idx} className="relative shrink-0">
+                  <img
+                    src={img}
+                    alt={`待发送图片 ${idx + 1}`}
+                    className="w-16 h-16 rounded-xl object-cover border border-pink-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPendingImages((prev) => prev.filter((_, i) => i !== idx))}
+                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#3A2E33] text-white flex items-center justify-center shadow"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+              {pendingImages.length < 4 && (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-16 h-16 rounded-xl border border-dashed border-pink-300 bg-[#FFF8FA] text-[#F45D7D] flex flex-col items-center justify-center text-[10px] shrink-0"
+                >
+                  <ImagePlus className="w-4 h-4 mb-0.5" />
+                  再加图
+                </button>
+              )}
+            </div>
+          )}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={handlePickImages}
+            className="hidden"
           />
-          <div className="flex items-center gap-2">
+
+          <form onSubmit={handleSubmit} className="flex items-end gap-1.5 pb-1">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploadingImg || pendingImages.length >= 4}
+              className="w-10 h-10 rounded-2xl bg-[#FFF3F6] text-[#F45D7D] border border-pink-100 flex items-center justify-center shrink-0 disabled:opacity-45"
+              title="发送照片或拍照"
+            >
+              <ImagePlus className="w-5 h-5" />
+            </button>
+
             <button
               type="button"
               onClick={startVoice}
-              className={`px-3.5 py-2.5 rounded-2xl text-xs font-medium flex items-center gap-1 border transition ${
+              className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 transition ${
                 listening
                   ? 'bg-[#FFEAF0] border-[#FF7E97] text-[#F45D7D]'
-                  : 'bg-white border-pink-100 text-[#6B5B61]'
+                  : 'bg-[#FAF8F9] border-pink-100 text-[#7A6B70]'
               }`}
+              title="语音输入"
             >
               <Mic className="w-4 h-4" />
-              {listening ? '正在听...' : '语音输入'}
             </button>
+
+            <input
+              type="text"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={
+                pendingImages.length > 0
+                  ? '补充想问的（可留空直接发送识图）...'
+                  : '聊聊日常、发图提问，或说「帮我加个待办」...'
+              }
+              className="flex-1 h-10 rounded-2xl bg-[#FFF8F9] border border-pink-100 px-3.5 text-sm text-[#3A2E33] placeholder:text-[#B5A4AA] focus:outline-none focus:border-[#FF7E97]"
+            />
+
             <button
               type="submit"
-              disabled={!text.trim() || isSending}
-              className="flex-1 py-2.5 rounded-2xl bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
+              disabled={(!text.trim() && pendingImages.length === 0) || isSending}
+              className="w-10 h-10 rounded-2xl bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white flex items-center justify-center shrink-0 shadow-sm disabled:opacity-40"
+              aria-label="发送"
             >
-              <Send className="w-3.5 h-3.5" />
-              {isSending ? '思考中...' : '发送给猫咪'}
+              <Send className="w-4 h-4" />
             </button>
+          </form>
+        </div>
+
+        {/* Fullscreen Image Lightbox */}
+        {previewImage && (
+          <div
+            onClick={() => setPreviewImage(null)}
+            className="fixed inset-0 z-[70] bg-black/90 flex items-center justify-center p-4"
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewImage(null)}
+              className="absolute top-12 right-5 w-9 h-9 rounded-full bg-white/15 text-white flex items-center justify-center"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img
+              src={previewImage}
+              alt="放大预览"
+              className="max-w-full max-h-[85vh] rounded-2xl object-contain"
+            />
           </div>
-        </form>
+        )}
       </div>
     </div>
   );

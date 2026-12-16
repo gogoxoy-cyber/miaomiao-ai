@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { AiConfig, LedgerCategory, LedgerEntry } from '../types';
+import { isNativeFileBundle, parseReceiptWithAi } from '../utils/standaloneAi';
 
 interface LedgerViewProps {
   entries: LedgerEntry[];
@@ -23,6 +24,7 @@ interface LedgerViewProps {
   aiConfig: AiConfig;
   onAddEntry: (entry: Omit<LedgerEntry, 'id'>) => void;
   onDeleteEntry: (id: string) => void;
+  onClearAllEntries?: () => void;
   onUpdateBudget: (budget: number) => void;
   onClose: () => void;
 }
@@ -81,6 +83,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   aiConfig,
   onAddEntry,
   onDeleteEntry,
+  onClearAllEntries,
   onUpdateBudget,
   onClose,
 }) => {
@@ -96,6 +99,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
   const [showManualModal, setShowManualModal] = useState(false);
   const [showBudgetModal, setShowBudgetModal] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   const [mType, setMType] = useState<'expense' | 'income'>('expense');
   const [mAmount, setMAmount] = useState('');
@@ -137,6 +141,27 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     for (const file of files) {
       try {
         const dataUrl = await fileToDataUrl(file);
+        if (isNativeFileBundle()) {
+          const aiDraft = await parseReceiptWithAi(dataUrl, aiConfig);
+          setDrafts((prev) => [
+            ...prev,
+            {
+              id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              previewUrl: dataUrl,
+              type: aiDraft?.type || 'expense',
+              amount: aiDraft?.amount || '',
+              category: aiDraft?.category || '其他',
+              note: aiDraft?.note || file.name.replace(/\.[^.]+$/, '').slice(0, 20) || '截图账单',
+              date: aiDraft?.date || new Date().toISOString().slice(0, 10),
+              time: aiDraft?.time || new Date().toTimeString().slice(0, 5),
+              reason:
+                aiDraft?.reason ||
+                '已加载截图预览，请核对或补充金额与分类后确认入账',
+              ocrLines: [],
+            },
+          ]);
+          continue;
+        }
         const res = await fetch('/api/parse-screenshot', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -151,18 +176,19 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         });
         const contentType = res.headers.get('content-type') || '';
         if (res.status === 404 || !contentType.includes('application/json')) {
+          const aiDraft = await parseReceiptWithAi(dataUrl, aiConfig);
           setDrafts((prev) => [
             ...prev,
             {
               id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
               previewUrl: dataUrl,
-              type: 'expense',
-              amount: '',
-              category: '其他',
-              note: file.name.replace(/\.[^.]+$/, '').slice(0, 20) || '截图账单',
-              date: new Date().toISOString().slice(0, 10),
-              time: new Date().toTimeString().slice(0, 5),
-              reason: '手机独立版已加载截图预览，请核对金额与分类后确认入账',
+              type: aiDraft?.type || 'expense',
+              amount: aiDraft?.amount || '',
+              category: aiDraft?.category || '其他',
+              note: aiDraft?.note || file.name.replace(/\.[^.]+$/, '').slice(0, 20) || '截图账单',
+              date: aiDraft?.date || new Date().toISOString().slice(0, 10),
+              time: aiDraft?.time || new Date().toTimeString().slice(0, 5),
+              reason: aiDraft?.reason || '已加载截图预览，请核对金额与分类后确认入账',
               ocrLines: [],
             },
           ]);
@@ -256,7 +282,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
   return (
     <div className="fixed inset-0 z-40 bg-[#FAF9F5] overflow-y-auto">
-      <div className="max-w-md mx-auto px-4 pt-safe pb-12 space-y-3.5">
+      <div className="max-w-md mx-auto px-4 pt-safe pb-28 space-y-3.5">
         {/* Top Header */}
         <div className="flex items-start justify-between pt-2">
           <div className="flex items-start gap-2.5">
@@ -312,7 +338,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                 {!hideAmount && <span className="text-lg font-extrabold">.{expDec}</span>}
               </div>
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/80 border border-[#3A2E33]/15 text-[11px] font-semibold text-[#6E6458]">
-                较上月 <span className="text-[#35A369]">-12.6% ↓</span>
+                {monthEntries.length > 0 ? `本月已记 ${monthEntries.length} 笔` : '本月暂无消费记录'}
               </span>
             </div>
 
@@ -375,6 +401,27 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               </div>
             </div>
           </div>
+        </div>
+
+        {/* Prominent Primary Action Row (Always Visible Near Top!) */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            onClick={() => {
+              setMType('expense');
+              setShowManualModal(true);
+            }}
+            className="py-3.5 px-4 rounded-2xl bg-[#24293E] text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-[0_4px_0_rgba(36,41,62,0.22)]"
+          >
+            <Plus className="w-4 h-4 text-[#FDE08D]" />
+            新记一笔
+          </button>
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="py-3.5 px-4 rounded-2xl bg-white border-[1.5px] border-[#3A2E33]/75 text-[#2D2622] text-sm font-extrabold flex items-center justify-center gap-2 shadow-[0_3px_0_rgba(58,46,51,0.08)]"
+          >
+            <Camera className="w-4 h-4 text-[#E08A1E]" />
+            传图记账
+          </button>
         </div>
 
         {/* 6-Column Quick Category Card */}
@@ -585,16 +632,29 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
         {/* Recent Records Card */}
         <div className="rounded-[22px] bg-white border-[1.5px] border-[#3A2E33]/75 p-4 space-y-2.5 shadow-[0_3px_0_rgba(58,46,51,0.06)]">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="text-[15px] font-extrabold text-[#2D2622]">
-              {activeCatFilter === 'all' ? '最近记录' : `${activeCatFilter}明细`}
+              {activeCatFilter === 'all' ? '账单明细' : `${activeCatFilter}明细`}
+              <span className="text-xs font-semibold text-[#8C837C] ml-1.5">({filteredEntries.length}笔)</span>
             </h2>
-            <button
-              onClick={() => setShowAllRows((v) => !v)}
-              className="text-xs text-[#7D756F] font-medium"
-            >
-              全部账单 &gt;
-            </button>
+            <div className="flex items-center gap-2.5">
+              {entries.length > 0 && onClearAllEntries && (
+                <button
+                  onClick={() => setConfirmClearAll(true)}
+                  className="text-[11px] text-rose-500 font-semibold"
+                >
+                  清空账单
+                </button>
+              )}
+              {filteredEntries.length > 5 && (
+                <button
+                  onClick={() => setShowAllRows((v) => !v)}
+                  className="text-xs text-[#7D756F] font-medium"
+                >
+                  {showAllRows ? '收起' : '全部账单 >'}
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="divide-y divide-[#F3EFE6]">
@@ -639,7 +699,20 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               );
             })}
             {displayedEntries.length === 0 && (
-              <p className="text-xs text-[#8C837C] py-4 text-center">这个分类下暂时还没有账单哦~</p>
+              <div className="py-6 text-center space-y-2.5">
+                <p className="text-xs text-[#8C837C]">
+                  {activeCatFilter === 'all'
+                    ? '账本干干净净，点击下面按钮开始记你的第一笔吧~'
+                    : `「${activeCatFilter}」下暂时还没有记录哦~`}
+                </p>
+                <button
+                  onClick={() => setShowManualModal(true)}
+                  className="inline-flex items-center gap-1 px-4 py-2 rounded-full bg-[#24293E] text-white text-xs font-bold"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#FDE08D]" />
+                  立即新记一笔
+                </button>
+              </div>
             )}
           </div>
 
@@ -722,13 +795,27 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             </div>
             <input
               type="number"
+              inputMode="decimal"
               step="0.01"
+              autoFocus
               value={mAmount}
               onChange={(e) => setMAmount(e.target.value)}
               placeholder="输入金额（元）"
               className="w-full rounded-2xl bg-[#FAF9F5] border border-[#3A2E33]/25 p-3 text-lg font-extrabold text-[#2D2622]"
               required
             />
+            <div className="flex flex-wrap gap-1.5">
+              {[10, 20, 35, 50, 100, 200].map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => setMAmount(String(q))}
+                  className="px-2.5 py-1 rounded-full bg-[#FFF7DC] border border-[#3A2E33]/15 text-[11px] font-bold text-[#6E5620]"
+                >
+                  ¥{q}
+                </button>
+              ))}
+            </div>
             <div className="flex flex-wrap gap-1.5">
               {CATEGORIES.map((c) => (
                 <button
@@ -769,6 +856,44 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </form>
         </div>
       )}
+
+      {/* Confirm Clear All Modal */}
+      {confirmClearAll && (
+        <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-xs bg-white rounded-3xl border-[1.5px] border-[#3A2E33]/80 p-5 space-y-3 shadow-xl animate-pop-in">
+            <h3 className="font-extrabold text-base text-[#2D2622]">确认清空全部账单？</h3>
+            <p className="text-xs text-[#7D756F]">清空后所有账单记录将归零，方便你从头记账，操作不可撤销。</p>
+            <div className="flex gap-2">
+              <button
+                onClick={() => setConfirmClearAll(false)}
+                className="flex-1 py-2.5 rounded-xl bg-gray-100 text-xs font-semibold text-[#5E5449]"
+              >
+                取消
+              </button>
+              <button
+                onClick={() => {
+                  onClearAllEntries?.();
+                  setConfirmClearAll(false);
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-rose-500 text-white text-xs font-bold"
+              >
+                确认清空
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Quick Add Button */}
+      <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 pointer-events-none w-full max-w-md px-4 flex justify-end">
+        <button
+          onClick={() => setShowManualModal(true)}
+          className="pointer-events-auto px-4 py-3 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-[0_8px_24px_rgba(244,93,125,0.45)]"
+        >
+          <Plus className="w-4 h-4" />
+          新记一笔
+        </button>
+      </div>
 
       {/* Budget Modal */}
       {showBudgetModal && (

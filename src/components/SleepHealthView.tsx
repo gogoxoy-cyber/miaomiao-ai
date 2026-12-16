@@ -14,8 +14,8 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
-import { DailyLog, DailyStepsRecord, SleepRecord, WorkoutRecord } from '../types';
-import { computeSleepScoreClient } from '../utils/standaloneAi';
+import { AiConfig, DailyLog, DailyStepsRecord, SleepRecord, WorkoutRecord } from '../types';
+import { computeSleepScoreClient, isNativeFileBundle, parseSleepScreenshotWithAi } from '../utils/standaloneAi';
 import { MiniSparkline } from './Charts';
 
 interface SleepHealthViewProps {
@@ -23,6 +23,7 @@ interface SleepHealthViewProps {
   stepsRecords: DailyStepsRecord[];
   workoutRecords: WorkoutRecord[];
   logs: DailyLog[];
+  aiConfig: AiConfig;
   onAddSleep: (rec: Omit<SleepRecord, 'id'>) => void;
   onMergeSynced: (synced: SleepRecord[]) => void;
   onMergeSteps: (synced: DailyStepsRecord[]) => void;
@@ -31,9 +32,15 @@ interface SleepHealthViewProps {
 
 const DAILY_STEP_GOAL = 8000;
 
+function toNonNegNum(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
+}
+
 function fmtMinutes(mins: number) {
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
+  const safe = Math.max(0, Math.round(mins));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
   return `${h}小时${m}分`;
 }
 
@@ -63,6 +70,7 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
   stepsRecords,
   workoutRecords,
   logs,
+  aiConfig,
   onAddSleep,
   onMergeSynced,
   onMergeSteps,
@@ -81,11 +89,11 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
   const [wakeTime, setWakeTime] = useState('07:20');
   const [asleepHours, setAsleepHours] = useState('7.4');
   const [inBedHours, setInBedHours] = useState('7.9');
-  const [deepMins, setDeepMins] = useState('95');
-  const [remMins, setRemMins] = useState('88');
+  const [deepMins, setDeepMins] = useState('90');
+  const [remMins, setRemMins] = useState('85');
   const [awakeCount, setAwakeCount] = useState('1');
 
-  const [manualSteps, setManualSteps] = useState(String(stepsRecords[0]?.steps || 6840));
+  const [manualSteps, setManualSteps] = useState(String(stepsRecords[0]?.steps ?? 0));
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -123,17 +131,31 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
 
       if (Array.isArray(detail.sleepRecords) && detail.sleepRecords.length > 0) {
         const mappedSleep: SleepRecord[] = detail.sleepRecords.map((item: Record<string, unknown>, idx: number) => {
-          const inBedMinutes = Number(item.inBedMinutes) || 450;
-          const asleepMinutes = Number(item.asleepMinutes) || 410;
-          const deepMinutes = Number(item.deepMinutes) || 85;
-          const remMinutes = Number(item.remMinutes) || 80;
-          const awake = Number(item.awakeCount) || 0;
-          const { score, summary } = computeSleepScoreClient({
+          const asleepMinutes = toNonNegNum(item.asleepMinutes, 0);
+          const deepMinutes = toNonNegNum(item.deepMinutes, 0);
+          const coreMinutes = toNonNegNum(item.coreMinutes, 0);
+          const remMinutes = toNonNegNum(item.remMinutes, 0);
+          const awakeMinutes = toNonNegNum(item.awakeMinutes, 0);
+          const rawInBed = toNonNegNum(item.inBedMinutes, 0);
+          const inBedMinutes = Math.max(asleepMinutes, rawInBed > 0 ? rawInBed : asleepMinutes + awakeMinutes);
+          const awake = toNonNegNum(item.awakeCount, 0);
+          const hasStageData =
+            typeof item.hasStageData === 'boolean'
+              ? item.hasStageData
+              : deepMinutes > 0 || coreMinutes > 0 || remMinutes > 0;
+          const sourceName =
+            typeof item.sourceName === 'string' && item.sourceName.trim()
+              ? item.sourceName.trim()
+              : '苹果健康';
+          const { score, summary, scoreBreakdown } = computeSleepScoreClient({
             inBedMinutes,
             asleepMinutes,
             deepMinutes,
+            coreMinutes,
             remMinutes,
+            awakeMinutes,
             awakeCount: awake,
+            hasStageData,
           });
           return {
             id: `hk-${String(item.date || idx)}`,
@@ -143,8 +165,13 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
             inBedMinutes,
             asleepMinutes,
             deepMinutes,
+            coreMinutes,
             remMinutes,
+            awakeMinutes,
             awakeCount: awake,
+            hasStageData,
+            sourceName,
+            scoreBreakdown,
             score,
             source: 'apple-health',
             summary,
@@ -166,16 +193,41 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
     const onAppleHealthLegacy = (ev: Event) => {
       const detail = (ev as CustomEvent).detail;
       if (!detail) return;
-      const { score, summary } = computeSleepScoreClient(detail);
+      const asleepMinutes = toNonNegNum(detail.asleepMinutes, 0);
+      const deepMinutes = toNonNegNum(detail.deepMinutes, 0);
+      const coreMinutes = toNonNegNum(detail.coreMinutes, 0);
+      const remMinutes = toNonNegNum(detail.remMinutes, 0);
+      const awakeMinutes = toNonNegNum(detail.awakeMinutes, 0);
+      const inBedMinutes = Math.max(asleepMinutes, toNonNegNum(detail.inBedMinutes, asleepMinutes + awakeMinutes));
+      const awake = toNonNegNum(detail.awakeCount, 0);
+      const hasStageData =
+        typeof detail.hasStageData === 'boolean'
+          ? detail.hasStageData
+          : deepMinutes > 0 || coreMinutes > 0 || remMinutes > 0;
+      const { score, summary, scoreBreakdown } = computeSleepScoreClient({
+        inBedMinutes,
+        asleepMinutes,
+        deepMinutes,
+        coreMinutes,
+        remMinutes,
+        awakeMinutes,
+        awakeCount: awake,
+        hasStageData,
+      });
       onAddSleep({
         date: detail.date || new Date().toISOString().slice(0, 10),
         bedTime: detail.bedTime || '23:30',
         wakeTime: detail.wakeTime || '07:20',
-        inBedMinutes: detail.inBedMinutes || 460,
-        asleepMinutes: detail.asleepMinutes || 420,
-        deepMinutes: detail.deepMinutes || 85,
-        remMinutes: detail.remMinutes || 85,
-        awakeCount: detail.awakeCount ?? 1,
+        inBedMinutes,
+        asleepMinutes,
+        deepMinutes,
+        coreMinutes,
+        remMinutes,
+        awakeMinutes,
+        awakeCount: awake,
+        hasStageData,
+        sourceName: typeof detail.sourceName === 'string' ? detail.sourceName : '苹果健康',
+        scoreBreakdown,
         score,
         source: 'apple-health',
         summary,
@@ -206,10 +258,39 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
   }, []);
 
   const latest = records[0];
-  const latestMeta = scoreLabel(latest?.score || 85);
+  const latestCalc = latest
+    ? computeSleepScoreClient({
+        inBedMinutes: latest.inBedMinutes,
+        asleepMinutes: latest.asleepMinutes,
+        deepMinutes: latest.deepMinutes,
+        coreMinutes: latest.coreMinutes,
+        remMinutes: latest.remMinutes,
+        awakeMinutes: latest.awakeMinutes,
+        awakeCount: latest.awakeCount,
+        hasStageData: latest.hasStageData,
+      })
+    : null;
+  const latestBreakdown = latest?.scoreBreakdown ?? latestCalc?.scoreBreakdown ?? null;
+  const latestHasStages = latest
+    ? latest.hasStageData ??
+      (latest.deepMinutes > 0 || latest.remMinutes > 0 || (latest.coreMinutes ?? 0) > 0)
+    : false;
+  const latestCoreMins = latest
+    ? typeof latest.coreMinutes === 'number'
+      ? latest.coreMinutes
+      : latestHasStages
+      ? Math.max(0, latest.asleepMinutes - latest.deepMinutes - latest.remMinutes)
+      : 0
+    : 0;
+  const latestAwakeMins = latest
+    ? typeof latest.awakeMinutes === 'number'
+      ? latest.awakeMinutes
+      : Math.max(0, latest.inBedMinutes - latest.asleepMinutes)
+    : 0;
+  const latestMeta = scoreLabel(latest?.score ?? 0);
   const avgScore = records.length
     ? Math.round(records.reduce((s, r) => s + r.score, 0) / records.length)
-    : 85;
+    : null;
 
   const sortedSteps = [...stepsRecords].sort((a, b) => (a.date < b.date ? 1 : -1));
   const todayStepRec = sortedSteps[0];
@@ -223,26 +304,33 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
   const hitDays = sortedSteps.slice(0, 7).filter((r) => r.steps >= DAILY_STEP_GOAL).length;
 
   // Holistic Health Analysis (Sleep + Steps + Dance + Coffee rhythm)
-  const sleepEfficiency = latest
+  const sleepEfficiency = latestBreakdown
+    ? latestBreakdown.efficiencyPct
+    : latest
     ? Math.min(100, Math.round((latest.asleepMinutes / Math.max(1, latest.inBedMinutes)) * 100))
-    : 92;
+    : null;
   const totalDanceMins = Math.round(workoutRecords.reduce((s, w) => s + w.durationSec, 0) / 60);
   const totalDanceKcal = workoutRecords.reduce((s, w) => s + w.calories, 0);
   const recentCoffeeAvg = logs.length
     ? (logs.slice(-7).reduce((s, l) => s + l.coffeeCups, 0) / Math.min(7, logs.length)).toFixed(1)
-    : '1.0';
+    : '0.0';
   const stepComponentScore = Math.min(100, Math.round((todaySteps / DAILY_STEP_GOAL) * 90 + (hitDays >= 3 ? 10 : 0)));
   const danceBonusScore = Math.min(100, 75 + Math.min(25, totalDanceMins));
-  const holisticHealthScore = Math.round(
-    (latest?.score || avgScore) * 0.48 + stepComponentScore * 0.34 + danceBonusScore * 0.18
-  );
+  const hasAnyHealthData = Boolean(latest) || todaySteps > 0 || totalDanceMins > 0;
+  const holisticHealthScore = hasAnyHealthData
+    ? Math.round(
+        (latest?.score ?? avgScore ?? 75) * 0.48 + stepComponentScore * 0.34 + danceBonusScore * 0.18
+      )
+    : null;
 
   const healthAdviceLines: string[] = [
     latest
-      ? `睡眠分析：${latest.date} 实际睡眠 ${fmtMinutes(latest.asleepMinutes)}（效率 ${sleepEfficiency}%），深睡 ${latest.deepMinutes} 分钟，${
-          latest.score >= 85 ? '深度恢复状态优秀' : '建议今晚提前 30 分钟放下手机入睡'
-        }。`
-      : '暂未读到昨晚睡眠数据，可点击上方同步苹果健康或手动补充。',
+      ? latestHasStages
+        ? `睡眠分析：${latest.date} 实际睡眠 ${fmtMinutes(latest.asleepMinutes)}（效率 ${sleepEfficiency}%），深睡 ${latest.deepMinutes}m（${latestBreakdown?.deepPct ?? 0}%）、核心 ${latestCoreMins}m、REM ${latest.remMinutes}m（${latestBreakdown?.remPct ?? 0}%），${
+            latest.score >= 85 ? '深度恢复状态优秀' : '建议今晚提前 30 分钟放下手机入睡'
+          }。`
+        : `睡眠分析：${latest.date} 实际睡眠 ${fmtMinutes(latest.asleepMinutes)}（效率 ${sleepEfficiency}%），当前来源未提供手表四阶段深睡分期。`
+      : '暂未读到睡眠数据，点顶部「直连苹果健康」即可自动读取真实睡眠分期与步数。',
     todaySteps >= DAILY_STEP_GOAL
       ? `步数分析：今天已走 ${todaySteps.toLocaleString()} 步，达成 ${DAILY_STEP_GOAL.toLocaleString()} 步每日目标，近 7 天日均 ${avg7Steps.toLocaleString()} 步！`
       : `步数分析：今天已走 ${todaySteps.toLocaleString()} 步（距 8,000 步还差 ${(DAILY_STEP_GOAL - todaySteps).toLocaleString()} 步），饭后散步或练一支女团舞轻松补齐！`,
@@ -256,33 +344,84 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
     setParsing(true);
     try {
       const dataUrl = await fileToDataUrl(file);
+      if (isNativeFileBundle()) {
+        const aiSleep = await parseSleepScreenshotWithAi(dataUrl, aiConfig);
+        if (!aiSleep) {
+          throw new Error('未能从截图中识别出完整睡眠数据，请优先点上方「直连苹果健康」或手动补充哦~');
+        }
+        const { score, summary, scoreBreakdown } = computeSleepScoreClient(aiSleep);
+        onAddSleep({
+          ...aiSleep,
+          sourceName: '健康截图 AI 识别',
+          scoreBreakdown,
+          score,
+          source: 'apple-screenshot',
+          summary,
+        });
+        setSyncBanner(`已通过 DeepSeek 视觉识别 ${aiSleep.date} 睡眠数据（${score} 分）✓`);
+        return;
+      }
       const res = await fetch('/api/parse-sleep-screenshot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageBase64: dataUrl }),
       });
       if (!res.ok) {
+        const aiSleep = await parseSleepScreenshotWithAi(dataUrl, aiConfig);
+        if (aiSleep) {
+          const { score, summary, scoreBreakdown } = computeSleepScoreClient(aiSleep);
+          onAddSleep({
+            ...aiSleep,
+            sourceName: '健康截图 AI 识别',
+            scoreBreakdown,
+            score,
+            source: 'apple-screenshot',
+            summary,
+          });
+          setSyncBanner(`已通过 DeepSeek 视觉识别 ${aiSleep.date} 睡眠数据（${score} 分）✓`);
+          return;
+        }
         const text = await res.text();
         throw new Error(
           res.status === 404
-            ? '手机独立版请优先点左上方的「直连苹果健康同步」，无需传截图哦~'
+            ? '手机独立版请优先点上方的「直连苹果健康同步」，或配置 AI 密钥识别截图~'
             : text || '睡眠截图识别失败'
         );
       }
       const data = await res.json();
       const d = data.draft;
+      const deepMinutes = toNonNegNum(d.deepMinutes, 0);
+      const coreMinutes = toNonNegNum(d.coreMinutes, 0);
+      const remMinutes = toNonNegNum(d.remMinutes, 0);
+      const asleepMinutes = toNonNegNum(d.asleepMinutes, 0);
+      const inBedMinutes = Math.max(asleepMinutes, toNonNegNum(d.inBedMinutes, asleepMinutes));
+      const awakeCountVal = toNonNegNum(d.awakeCount, 0);
+      const hasStageData = deepMinutes > 0 || coreMinutes > 0 || remMinutes > 0;
+      const calc = computeSleepScoreClient({
+        inBedMinutes,
+        asleepMinutes,
+        deepMinutes,
+        coreMinutes,
+        remMinutes,
+        awakeCount: awakeCountVal,
+        hasStageData,
+      });
       onAddSleep({
         date: d.date,
         bedTime: d.bedTime,
         wakeTime: d.wakeTime,
-        inBedMinutes: d.inBedMinutes,
-        asleepMinutes: d.asleepMinutes,
-        deepMinutes: d.deepMinutes,
-        remMinutes: d.remMinutes,
-        awakeCount: d.awakeCount,
-        score: d.score,
+        inBedMinutes,
+        asleepMinutes,
+        deepMinutes,
+        coreMinutes,
+        remMinutes,
+        awakeCount: awakeCountVal,
+        hasStageData,
+        sourceName: '健康截图识别',
+        scoreBreakdown: calc.scoreBreakdown,
+        score: calc.score,
         source: 'apple-screenshot',
-        summary: d.summary,
+        summary: calc.summary,
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '识别失败');
@@ -323,44 +462,24 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
 
   const submitManual = async (e: React.FormEvent) => {
     e.preventDefault();
-    const asleepMinutes = Math.round((Number(asleepHours) || 7) * 60);
+    const asleepMinutes = Math.max(10, Math.round((Number(asleepHours) || 7) * 60));
     const inBedMinutes = Math.max(asleepMinutes, Math.round((Number(inBedHours) || 7.5) * 60));
-    const deepMinutes = Number(deepMins) || 85;
-    const remMinutes = Number(remMins) || 85;
-    const awake = Number(awakeCount) || 0;
+    const deepMinutes = toNonNegNum(deepMins, 0);
+    const remMinutes = toNonNegNum(remMins, 0);
+    const awake = toNonNegNum(awakeCount, 0);
+    const hasStageData = deepMinutes > 0 || remMinutes > 0;
+    const coreMinutes = hasStageData ? Math.max(0, asleepMinutes - deepMinutes - remMinutes) : 0;
+    const awakeMinutes = Math.max(0, inBedMinutes - asleepMinutes);
 
-    try {
-      const res = await fetch('/api/health/sleep-sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          date: new Date().toISOString().slice(0, 10),
-          bedTime,
-          wakeTime,
-          inBedMinutes,
-          asleepMinutes,
-          deepMinutes,
-          remMinutes,
-          awakeCount: awake,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.record) {
-          onAddSleep({ ...data.record, source: 'manual' });
-          setShowManualModal(false);
-          return;
-        }
-      }
-    } catch {
-      // Standalone iOS bundle fallback
-    }
-    const { score, summary } = computeSleepScoreClient({
+    const { score, summary, scoreBreakdown } = computeSleepScoreClient({
       inBedMinutes,
       asleepMinutes,
       deepMinutes,
+      coreMinutes,
       remMinutes,
+      awakeMinutes,
       awakeCount: awake,
+      hasStageData,
     });
     onAddSleep({
       date: new Date().toISOString().slice(0, 10),
@@ -369,8 +488,13 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
       inBedMinutes,
       asleepMinutes,
       deepMinutes,
+      coreMinutes,
       remMinutes,
+      awakeMinutes,
       awakeCount: awake,
+      hasStageData,
+      sourceName: '手动补充',
+      scoreBreakdown,
       score,
       source: 'manual',
       summary,
@@ -511,7 +635,7 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
               </div>
             </div>
             <div className="text-right">
-              <span className="text-2xl font-black text-[#8B6CE8]">{holisticHealthScore}</span>
+              <span className="text-2xl font-black text-[#8B6CE8]">{holisticHealthScore ?? '--'}</span>
               <span className="text-[11px] font-bold text-[#8E7F85]"> / 100</span>
             </div>
           </div>
@@ -533,95 +657,214 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
             <span className="text-[11px] font-semibold text-[#28A066]">达标 {hitDays}/7 天</span>
           </div>
 
-          <div className="grid grid-cols-7 gap-1.5 items-end h-28 pt-3">
-            {[...sortedSteps]
-              .slice(0, 7)
-              .reverse()
-              .map((d) => {
-                const hPct = Math.max(8, Math.round((d.steps / maxStepInWeek) * 100));
-                const reached = d.steps >= DAILY_STEP_GOAL;
-                return (
-                  <div key={d.date} className="flex flex-col items-center gap-1 h-full justify-end">
-                    <span className="text-[9px] font-bold text-[#5A4B50]">
-                      {d.steps >= 1000 ? `${(d.steps / 1000).toFixed(1)}k` : d.steps}
-                    </span>
-                    <div className="w-full flex-1 flex items-end">
-                      <div
-                        className={`w-full rounded-t-lg transition-all ${
-                          reached
-                            ? 'bg-gradient-to-t from-[#28A066] to-[#6EE7B7]'
-                            : 'bg-gradient-to-t from-[#F45D7D]/70 to-[#FDA4AF]'
-                        }`}
-                        style={{ height: `${hPct}%` }}
-                      />
-                    </div>
-                    <span className="text-[9px] text-[#8E7F85]">{d.date.slice(5)}</span>
-                  </div>
-                );
-              })}
-          </div>
-
-          <div className="divide-y divide-pink-50 pt-1">
-            {sortedSteps.slice(0, 7).map((d) => (
-              <div key={d.date} className="py-2 flex items-center justify-between text-xs">
-                <div>
-                  <span className="font-bold text-[#3A2E33]">{d.date}</span>
-                  <span className="text-[10px] text-[#8E7F85] ml-2">
-                    {d.distanceKm.toFixed(2)} km · {Math.round(d.activeKcal)} kcal
-                  </span>
-                </div>
-                <div className="font-extrabold text-[#2D2622]">
-                  {d.steps.toLocaleString()} <span className="text-[10px] font-normal text-[#8E7F85]">步</span>
-                </div>
+          {sortedSteps.length === 0 ? (
+            <div className="rounded-2xl bg-[#F6FDF9] border border-emerald-100/70 p-4 text-center space-y-1">
+              <p className="text-xs font-bold text-[#3A2E33]">暂未同步近 7 天步数</p>
+              <p className="text-[11px] text-[#8E7F85]">点顶部「直连苹果健康」会自动读取你每天真实步数</p>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-7 gap-1.5 items-end h-28 pt-3">
+                {[...sortedSteps]
+                  .slice(0, 7)
+                  .reverse()
+                  .map((d) => {
+                    const hPct = Math.max(8, Math.round((d.steps / maxStepInWeek) * 100));
+                    const reached = d.steps >= DAILY_STEP_GOAL;
+                    return (
+                      <div key={d.date} className="flex flex-col items-center gap-1 h-full justify-end">
+                        <span className="text-[9px] font-bold text-[#5A4B50]">
+                          {d.steps >= 1000 ? `${(d.steps / 1000).toFixed(1)}k` : d.steps}
+                        </span>
+                        <div className="w-full flex-1 flex items-end">
+                          <div
+                            className={`w-full rounded-t-lg transition-all ${
+                              reached
+                                ? 'bg-gradient-to-t from-[#28A066] to-[#6EE7B7]'
+                                : 'bg-gradient-to-t from-[#F45D7D]/70 to-[#FDA4AF]'
+                            }`}
+                            style={{ height: `${hPct}%` }}
+                          />
+                        </div>
+                        <span className="text-[9px] text-[#8E7F85]">{d.date.slice(5)}</span>
+                      </div>
+                    );
+                  })}
               </div>
-            ))}
-          </div>
+
+              <div className="divide-y divide-pink-50 pt-1">
+                {sortedSteps.slice(0, 7).map((d) => (
+                  <div key={d.date} className="py-2 flex items-center justify-between text-xs">
+                    <div>
+                      <span className="font-bold text-[#3A2E33]">{d.date}</span>
+                      <span className="text-[10px] text-[#8E7F85] ml-2">
+                        {d.distanceKm.toFixed(2)} km · {Math.round(d.activeKcal)} kcal
+                      </span>
+                    </div>
+                    <div className="font-extrabold text-[#2D2622]">
+                      {d.steps.toLocaleString()} <span className="text-[10px] font-normal text-[#8E7F85]">步</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
 
-        {/* Today's Sleep Score Card */}
-        {latest && (
+        {/* Today's Sleep Score Card (Exact 4-Stage + Score Breakdown) */}
+        {latest ? (
           <div className="soft-card p-4 bg-gradient-to-br from-white via-[#FAF6FF] to-[#FFF2F7] space-y-3.5">
-            <div className="flex items-center justify-between">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center flex-wrap gap-1.5">
                   <span className="text-xs font-bold text-[#8E7F85]">{latest.date} 睡眠评分</span>
                   <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${latestMeta.bg} ${latestMeta.color}`}>
                     {latestMeta.text}
                   </span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-50 text-[#7A5AF8] font-medium">
+                    {latest.sourceName || '苹果健康'}
+                  </span>
                 </div>
-                <div className="flex items-baseline gap-1">
+                <div className="flex items-baseline gap-1.5">
                   <span className="text-4xl font-black text-[#3A2E33]">{latest.score}</span>
                   <span className="text-sm font-bold text-[#8E7F85]">/ 100 分</span>
                 </div>
-                <p className="text-xs text-[#5A4B50] leading-snug max-w-[220px]">{latest.summary}</p>
+                <div className="flex items-center gap-2 text-[11px] text-[#6B5B61] font-medium">
+                  <span className="inline-flex items-center gap-0.5">
+                    <Moon className="w-3 h-3 text-[#8B6CE8]" /> {latest.bedTime} 入睡
+                  </span>
+                  <span>→</span>
+                  <span className="inline-flex items-center gap-0.5">
+                    <Sun className="w-3 h-3 text-[#F28C48]" /> {latest.wakeTime} 醒来
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#5A4B50] leading-snug">{latest.summary}</p>
               </div>
               <img
                 src="./images/cat-sleeping.jpg"
                 alt="睡眠猫咪"
-                className="w-24 h-24 rounded-2xl object-cover mix-blend-multiply shrink-0"
+                className="w-20 h-20 rounded-2xl object-cover mix-blend-multiply shrink-0"
               />
             </div>
 
-            <div className="grid grid-cols-4 gap-2 pt-2 border-t border-purple-100/60 text-center">
-              <div className="rounded-xl bg-white/80 p-2">
+            {/* Summary 3 KPI Row */}
+            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-purple-100/60 text-center">
+              <div className="rounded-xl bg-white/85 p-2">
                 <p className="text-[10px] text-[#8E7F85]">实际睡眠</p>
-                <p className="text-xs font-bold text-[#3A2E33] mt-0.5">{fmtMinutes(latest.asleepMinutes)}</p>
+                <p className="text-xs font-extrabold text-[#3A2E33] mt-0.5">{fmtMinutes(latest.asleepMinutes)}</p>
               </div>
-              <div className="rounded-xl bg-white/80 p-2">
+              <div className="rounded-xl bg-white/85 p-2">
                 <p className="text-[10px] text-[#8E7F85]">卧床时长</p>
-                <p className="text-xs font-bold text-[#3A2E33] mt-0.5">{fmtMinutes(latest.inBedMinutes)}</p>
+                <p className="text-xs font-extrabold text-[#3A2E33] mt-0.5">{fmtMinutes(latest.inBedMinutes)}</p>
               </div>
-              <div className="rounded-xl bg-white/80 p-2">
-                <p className="text-[10px] text-[#8E7F85]">深睡 / REM</p>
-                <p className="text-xs font-bold text-[#8B6CE8] mt-0.5">
-                  {latest.deepMinutes}m / {latest.remMinutes}m
-                </p>
-              </div>
-              <div className="rounded-xl bg-white/80 p-2">
-                <p className="text-[10px] text-[#8E7F85]">夜醒次数</p>
-                <p className="text-xs font-bold text-[#F45D7D] mt-0.5">{latest.awakeCount} 次</p>
+              <div className="rounded-xl bg-white/85 p-2">
+                <p className="text-[10px] text-[#8E7F85]">睡眠效率</p>
+                <p className="text-xs font-extrabold text-[#28A066] mt-0.5">{latestBreakdown?.efficiencyPct ?? sleepEfficiency ?? 0}%</p>
               </div>
             </div>
+
+            {/* 4-Stage Sleep Distribution Bar & Exact Parameters */}
+            <div className="rounded-2xl bg-white/85 p-3 space-y-2.5 border border-purple-100/60">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-[#3A2E33]">睡眠阶段详细参数（已去重校验）</span>
+                <span className="text-[10px] text-[#8E7F85]">
+                  {latestHasStages ? '四阶段完整数据' : '仅总睡眠时长'}
+                </span>
+              </div>
+
+              {latestHasStages ? (
+                <>
+                  {(() => {
+                    const totalStage = Math.max(1, latest.deepMinutes + latestCoreMins + latest.remMinutes + latestAwakeMins);
+                    const wDeep = (latest.deepMinutes / totalStage) * 100;
+                    const wCore = (latestCoreMins / totalStage) * 100;
+                    const wRem = (latest.remMinutes / totalStage) * 100;
+                    const wAwake = (latestAwakeMins / totalStage) * 100;
+                    return (
+                      <div className="h-3 rounded-full overflow-hidden flex bg-purple-50">
+                        <div style={{ width: `${wDeep}%` }} className="bg-[#5B3FD9]" title="深度睡眠" />
+                        <div style={{ width: `${wCore}%` }} className="bg-[#9678F6]" title="核心睡眠" />
+                        <div style={{ width: `${wRem}%` }} className="bg-[#45B8F3]" title="快速动眼" />
+                        <div style={{ width: `${wAwake}%` }} className="bg-[#F98CA6]" title="清醒" />
+                      </div>
+                    );
+                  })()}
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="rounded-xl bg-[#F4F0FF] px-2.5 py-2 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-[#5A4B50]">
+                        <span className="w-2 h-2 rounded-full bg-[#5B3FD9]" /> 深度睡眠
+                      </span>
+                      <span className="font-extrabold text-[#3A2E33]">
+                        {latest.deepMinutes}m <span className="text-[10px] font-semibold text-[#5B3FD9]">({latestBreakdown?.deepPct ?? 0}%)</span>
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-[#F8F5FF] px-2.5 py-2 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-[#5A4B50]">
+                        <span className="w-2 h-2 rounded-full bg-[#9678F6]" /> 核心睡眠
+                      </span>
+                      <span className="font-extrabold text-[#3A2E33]">
+                        {latestCoreMins}m <span className="text-[10px] font-semibold text-[#7A5AF8]">({latestBreakdown?.corePct ?? 0}%)</span>
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-[#EEF9FF] px-2.5 py-2 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-[#5A4B50]">
+                        <span className="w-2 h-2 rounded-full bg-[#45B8F3]" /> REM 动眼
+                      </span>
+                      <span className="font-extrabold text-[#3A2E33]">
+                        {latest.remMinutes}m <span className="text-[10px] font-semibold text-[#0E8AD0]">({latestBreakdown?.remPct ?? 0}%)</span>
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-[#FFF2F6] px-2.5 py-2 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-[#5A4B50]">
+                        <span className="w-2 h-2 rounded-full bg-[#F98CA6]" /> 夜间清醒
+                      </span>
+                      <span className="font-extrabold text-[#F45D7D]">
+                        {latest.awakeCount}次 · {latestAwakeMins}m
+                      </span>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="rounded-xl bg-[#FAF8FF] border border-purple-100 p-2.5 text-[11px] text-[#6B5B61] leading-relaxed">
+                  未检测到 Apple Watch 睡眠分期数据，因此不虚构深睡/REM 分钟数。佩戴手表睡眠后同步即可显示完整四阶段参数。
+                </div>
+              )}
+            </div>
+
+            {/* Transparent 100-pt Score Breakdown */}
+            {latestBreakdown && (
+              <div className="rounded-2xl bg-white/80 p-3 space-y-2 border border-pink-100/60">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-bold text-[#3A2E33]">评分构成明细（总分 {latest.score}/100）</span>
+                  <span className="text-[10px] text-[#8E7F85]">公开公式 · 实时计算</span>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5 text-center">
+                  <div className="rounded-xl bg-[#FAF8FF] py-1.5 px-1">
+                    <p className="text-[9px] text-[#8E7F85]">睡眠时长</p>
+                    <p className="text-xs font-extrabold text-[#3A2E33]">{latestBreakdown.durationScore}<span className="text-[9px] font-normal text-[#8E7F85]">/40</span></p>
+                  </div>
+                  <div className="rounded-xl bg-[#FAF8FF] py-1.5 px-1">
+                    <p className="text-[9px] text-[#8E7F85]">深度睡眠</p>
+                    <p className="text-xs font-extrabold text-[#5B3FD9]">{latestBreakdown.deepScore}<span className="text-[9px] font-normal text-[#8E7F85]">/25</span></p>
+                  </div>
+                  <div className="rounded-xl bg-[#FAF8FF] py-1.5 px-1">
+                    <p className="text-[9px] text-[#8E7F85]">REM 周期</p>
+                    <p className="text-xs font-extrabold text-[#0E8AD0]">{latestBreakdown.remScore}<span className="text-[9px] font-normal text-[#8E7F85]">/15</span></p>
+                  </div>
+                  <div className="rounded-xl bg-[#FAF8FF] py-1.5 px-1">
+                    <p className="text-[9px] text-[#8E7F85]">效率连续</p>
+                    <p className="text-xs font-extrabold text-[#28A066]">{latestBreakdown.efficiencyScore}<span className="text-[9px] font-normal text-[#8E7F85]">/20</span></p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="soft-card p-5 bg-gradient-to-br from-white via-[#FAF6FF] to-[#FFF2F7] text-center space-y-2">
+            <p className="text-sm font-extrabold text-[#3A2E33]">暂未同步睡眠记录 🌙</p>
+            <p className="text-xs text-[#7A6B70] leading-relaxed">
+              已清除示例假数据。点顶部「直连苹果健康」会自动合并去重你的 Apple Watch / iPhone 睡眠样本，精准展示深睡、核心、REM 与评分明细。
+            </p>
           </div>
         )}
 
@@ -679,54 +922,69 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
         <div className="soft-card p-4 space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-[#3A2E33]">近期睡眠评分趋势</h3>
-            <span className="text-xs font-bold text-[#8B6CE8]">均分 {avgScore} 分</span>
+            <span className="text-xs font-bold text-[#8B6CE8]">
+              {avgScore !== null ? `均分 ${avgScore} 分` : '暂无数据'}
+            </span>
           </div>
-          <MiniSparkline
-            values={[...records].reverse().map((r) => r.score)}
-            color="#8B6CE8"
-            fillColor="rgba(139,108,232,0.16)"
-          />
+          {records.length >= 2 ? (
+            <MiniSparkline
+              values={[...records].reverse().map((r) => r.score)}
+              color="#8B6CE8"
+              fillColor="rgba(139,108,232,0.16)"
+            />
+          ) : (
+            <p className="text-[11px] text-[#8E7F85] py-3 text-center">
+              同步满 2 晚苹果健康记录后自动绘制趋势曲线
+            </p>
+          )}
         </div>
 
         {/* Sleep History */}
         <div className="soft-card p-4 space-y-2.5">
           <h3 className="text-sm font-bold text-[#3A2E33]">每日睡眠评分记录</h3>
-          <div className="divide-y divide-pink-50">
-            {records.map((r) => {
-              const badge = scoreLabel(r.score);
-              return (
-                <div key={r.id} className="py-2.5 flex items-center justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2 text-xs font-bold text-[#3A2E33]">
-                      <span>{r.date}</span>
-                      <span className="text-[10px] font-normal text-[#8E7F85] inline-flex items-center gap-1">
-                        <Moon className="w-3 h-3 text-[#8B6CE8]" /> {r.bedTime}
-                        <Sun className="w-3 h-3 text-[#F28C48] ml-1" /> {r.wakeTime}
-                      </span>
+          {records.length === 0 ? (
+            <p className="text-xs text-[#8E7F85] py-4 text-center">还没有睡眠记录，点上方一键同步或手动添加~</p>
+          ) : (
+            <div className="divide-y divide-pink-50">
+              {records.map((r) => {
+                const badge = scoreLabel(r.score);
+                const hasStages = r.hasStageData ?? (r.deepMinutes > 0 || r.remMinutes > 0 || (r.coreMinutes ?? 0) > 0);
+                return (
+                  <div key={r.id} className="py-2.5 flex items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 text-xs font-bold text-[#3A2E33]">
+                        <span>{r.date}</span>
+                        <span className="text-[10px] font-normal text-[#8E7F85] inline-flex items-center gap-1">
+                          <Moon className="w-3 h-3 text-[#8B6CE8]" /> {r.bedTime}
+                          <Sun className="w-3 h-3 text-[#F28C48] ml-1" /> {r.wakeTime}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#7A6B70]">
+                        睡 {fmtMinutes(r.asleepMinutes)} ·{' '}
+                        {hasStages ? `深睡 ${r.deepMinutes}m · REM ${r.remMinutes}m` : '无手表分期'} ·{' '}
+                        {r.sourceName ||
+                          (r.source === 'apple-health'
+                            ? '苹果健康直连'
+                            : r.source === 'apple-shortcut'
+                            ? '快捷指令同步'
+                            : r.source === 'apple-screenshot'
+                            ? '健康截图识别'
+                            : '手动记录')}
+                      </p>
                     </div>
-                    <p className="text-[11px] text-[#7A6B70]">
-                      睡 {fmtMinutes(r.asleepMinutes)} · 深睡 {r.deepMinutes}分 ·{' '}
-                      {r.source === 'apple-health'
-                        ? '苹果健康直连'
-                        : r.source === 'apple-shortcut'
-                        ? '快捷指令同步'
-                        : r.source === 'apple-screenshot'
-                        ? '健康截图识别'
-                        : '手动记录'}
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <span className="text-base font-black text-[#3A2E33]">{r.score}分</span>
-                    <div>
-                      <span className={`text-[10px] px-2 py-0.5 rounded-full ${badge.bg} ${badge.color}`}>
-                        {badge.text}
-                      </span>
+                    <div className="text-right shrink-0">
+                      <span className="text-base font-black text-[#3A2E33]">{r.score}分</span>
+                      <div>
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full ${badge.bg} ${badge.color}`}>
+                          {badge.text}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -758,12 +1016,16 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
                 <input type="number" step="0.1" value={inBedHours} onChange={(e) => setInBedHours(e.target.value)} className="w-full rounded-xl bg-[#FAF8FF] border border-purple-100 p-2" />
               </label>
               <label className="space-y-1">
-                <span className="text-[#8E7F85]">深度睡眠（分钟）</span>
-                <input type="number" value={deepMins} onChange={(e) => setDeepMins(e.target.value)} className="w-full rounded-xl bg-[#FAF8FF] border border-purple-100 p-2" />
+                <span className="text-[#8E7F85]">深度睡眠（分钟，无填0）</span>
+                <input type="number" min={0} value={deepMins} onChange={(e) => setDeepMins(e.target.value)} className="w-full rounded-xl bg-[#FAF8FF] border border-purple-100 p-2" />
               </label>
               <label className="space-y-1">
+                <span className="text-[#8E7F85]">REM 动眼（分钟，无填0）</span>
+                <input type="number" min={0} value={remMins} onChange={(e) => setRemMins(e.target.value)} className="w-full rounded-xl bg-[#FAF8FF] border border-purple-100 p-2" />
+              </label>
+              <label className="space-y-1 col-span-2">
                 <span className="text-[#8E7F85]">夜醒次数</span>
-                <input type="number" value={awakeCount} onChange={(e) => setAwakeCount(e.target.value)} className="w-full rounded-xl bg-[#FAF8FF] border border-purple-100 p-2" />
+                <input type="number" min={0} value={awakeCount} onChange={(e) => setAwakeCount(e.target.value)} className="w-full rounded-xl bg-[#FAF8FF] border border-purple-100 p-2" />
               </label>
             </div>
             <button type="submit" className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#9B7EF5] to-[#F45D7D] text-white font-semibold text-sm">

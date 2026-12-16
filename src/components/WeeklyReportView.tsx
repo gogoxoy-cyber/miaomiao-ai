@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowLeft, Bell, Download, Share2, Sparkles } from 'lucide-react';
 import { AiConfig, DailyLog, DailyStepsRecord, LedgerEntry, MemoryItem, SleepRecord, TodoItem, WorkoutRecord } from '../types';
+import { analyzeWeeklyReportWithAi, isNativeFileBundle } from '../utils/standaloneAi';
 import { MiniBarRow, MiniSparkline } from './Charts';
 
 interface WeeklyReportViewProps {
@@ -73,39 +74,53 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
   const refreshAnalysis = async () => {
     setLoadingAi(true);
     try {
-      const res = await fetch('/api/analyze-report', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          logs: recent7,
-          memories,
-          provider: aiConfig.provider,
-          apiKey: aiConfig.apiKey,
-          baseUrl: aiConfig.baseUrl,
-          model: aiConfig.model,
-        }),
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const data = await res.json();
-        if (Array.isArray(data.findings)) setFindings(data.findings);
-        if (data.advice) setAdvice(data.advice);
-        return;
+      if (!isNativeFileBundle()) {
+        const res = await fetch('/api/analyze-report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            logs: recent7,
+            memories,
+            provider: aiConfig.provider,
+            apiKey: aiConfig.apiKey,
+            baseUrl: aiConfig.baseUrl,
+            model: aiConfig.model,
+          }),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = await res.json();
+          if (Array.isArray(data.findings)) setFindings(data.findings);
+          if (data.advice) setAdvice(data.advice);
+          return;
+        }
       }
-      // Fallback for iOS standalone app (no /api/analyze-report server)
+      // Direct DeepSeek analysis on iPhone (no backend needed!)
       const avgSleep =
         sleepRecords.length > 0
           ? Math.round(sleepRecords.slice(0, 7).reduce((s, r) => s + r.score, 0) / Math.min(7, sleepRecords.length))
-          : 85;
-      const avgSteps =
+          : 0;
+      const avgStepsVal =
         stepsRecords.length > 0
           ? Math.round(stepsRecords.slice(0, 7).reduce((s, r) => s + r.steps, 0) / Math.min(7, stepsRecords.length))
           : 0;
       const danceCount = workoutRecords.length;
+      const aiRes = await analyzeWeeklyReportWithAi(
+        `本周数据：睡眠记录 ${sleepRecords.length} 晚（均分 ${avgSleep || '暂无'}），日均步数 ${avgStepsVal} 步，练舞 ${danceCount} 次（${totalWorkoutMins}分钟），餐饮支出 ¥${foodSpend.toFixed(0)}，待办完成 ${doneTodos}/${todos.length}，已知偏好：${memories.slice(0, 6).map((m) => m.content).join('；')}`,
+        aiConfig
+      );
+      if (aiRes) {
+        setFindings(aiRes.findings);
+        setAdvice(aiRes.advice);
+        return;
+      }
+      // Clean offline fallback
       setFindings([
-        `近 7 天平均睡眠评分 ${avgSleep} 分，坚持规律入睡有助于提升深睡占比。`,
-        avgSteps > 0
-          ? `近 7 天日均步行 ${avgSteps.toLocaleString()} 步，累计完成 ${danceCount} 次舞蹈训练。`
+        avgSleep > 0
+          ? `近 7 天平均睡眠评分 ${avgSleep} 分，坚持规律入睡有助于提升深睡占比。`
+          : '本周暂未同步睡眠数据，可到「苹果健康」页面一键同步。',
+        avgStepsVal > 0
+          ? `近 7 天日均步行 ${avgStepsVal.toLocaleString()} 步，累计完成 ${danceCount} 次舞蹈训练。`
           : `累计完成 ${danceCount} 次舞蹈训练，同步 Apple 健康后可结合每日步数综合分析。`,
         `已为你记住 ${memories.length} 条偏好与习惯，继续记录可以让周报分析更精准。`,
       ]);
