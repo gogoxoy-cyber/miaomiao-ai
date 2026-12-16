@@ -946,3 +946,381 @@ ${memSummary || '暂无'}${webBlock}`;
     webSources: [] as WebSearchSource[],
   };
 }
+
+// ============================================================
+// Voice & Video Call: 12 Neural Voices + 4 Personas + Streaming SSE
+// ============================================================
+
+export const TTS_ENDPOINT = 'https://beihetuan.47-86-231-134.sslip.io/api/tts';
+
+export interface VoicePreset {
+  id: string;
+  name: string;
+  tag: string;
+  emoji: string;
+  group: '女声' | '男声' | '方言与英语';
+  lang: string;
+  sampleText: string;
+}
+
+export const VOICE_PRESETS: VoicePreset[] = [
+  { id: 'zh-CN-XiaoxiaoNeural', name: '晓晓', tag: '温柔治愈女声', emoji: '🌸', group: '女声', lang: 'zh-CN', sampleText: '你好呀，我是晓晓，很高兴陪你聊天，有什么事随时跟我说哦。' },
+  { id: 'zh-CN-XiaoyiNeural', name: '晓伊', tag: '甜美元气少女', emoji: '✨', group: '女声', lang: 'zh-CN', sampleText: '哈喽！今天心情怎么样呀，开视频给我看看你在干嘛呗！' },
+  { id: 'zh-TW-HsiaoChenNeural', name: '晓臻', tag: '台湾软糯女声', emoji: '🧋', group: '女声', lang: 'zh-TW', sampleText: '嗨你好喔，今天过得还好吗？累的话就跟我说说话放松一下啦。' },
+  { id: 'zh-HK-HiuMaanNeural', name: '晓曼', tag: '港风粤语女声', emoji: '🇭🇰', group: '女声', lang: 'zh-HK', sampleText: '哈喽你好呀，今日过得开唔开心呀？有咩想倾随时搵我啦。' },
+  { id: 'zh-CN-YunxiNeural', name: '云希', tag: '阳光温暖男声', emoji: '☀️', group: '男声', lang: 'zh-CN', sampleText: '你好，我是云希。别太辛苦啦，有我在，陪你聊聊今天的事吧。' },
+  { id: 'zh-CN-YunyangNeural', name: '云扬', tag: '专业播音男声', emoji: '🎙️', group: '男声', lang: 'zh-CN', sampleText: '你好，我是你的专属效率助理云扬，随时为你查资料、管待办。' },
+  { id: 'zh-CN-YunjianNeural', name: '云健', tag: '热血磁性大叔', emoji: '🔥', group: '男声', lang: 'zh-CN', sampleText: '嗨，我是云健！今天运动了吗？来，告诉我你的目标，咱们一起搞定。' },
+  { id: 'zh-CN-YunxiaNeural', name: '云夏', tag: '可爱软萌童声', emoji: '🐻', group: '男声', lang: 'zh-CN', sampleText: '哇塞！你终于给我打电话啦，快带我看看好玩的东西吧！' },
+  { id: 'zh-HK-WanLungNeural', name: '云龙', tag: '港风粤语男声', emoji: '🎬', group: '男声', lang: 'zh-HK', sampleText: '喂你好呀，我系云龙，有咩需要帮手尽管开声啦。' },
+  { id: 'zh-CN-liaoning-XiaobeiNeural', name: '晓北', tag: '幽默东北大姐', emoji: '🥟', group: '方言与英语', lang: 'zh-CN', sampleText: '哎呀妈呀，你可算给我来电话了！今天瞅啥呢，快跟姐唠唠！' },
+  { id: 'zh-CN-shaanxi-XiaoniNeural', name: '晓妮', tag: '爽朗陕西妹子', emoji: '🍜', group: '方言与英语', lang: 'zh-CN', sampleText: '额滴神呀，今儿天气咋样？吃过饭没，有啥事儿直接说就行！' },
+  { id: 'en-US-AvaMultilingualNeural', name: 'Ava', tag: '原生美音私教', emoji: '🇬🇧', group: '方言与英语', lang: 'en-US', sampleText: 'Hey there! I am Ava. We can chat in English or Chinese anytime you like!' },
+];
+
+export type CallPersonaId = 'companion' | 'assistant' | 'health' | 'english';
+
+export interface CallPersona {
+  id: CallPersonaId;
+  label: string;
+  emoji: string;
+  desc: string;
+  speechLocale: string;
+  promptStyle: string;
+}
+
+export const CALL_PERSONAS: CallPersona[] = [
+  {
+    id: 'companion',
+    label: '温柔伴侣',
+    emoji: '💕',
+    desc: '暖心陪伴、情绪价值拉满、随手帮你管生活',
+    speechLocale: 'zh-CN',
+    promptStyle: '你是温柔体贴、嘴甜有趣的贴身伴侣，像真人打电话一样自然口语化地聊天，先共情再给贴心建议，回复简洁口语化（一般 2~4 句，50~90 字，非常适合朗读，绝不使用星号/Markdown列表）。',
+  },
+  {
+    id: 'assistant',
+    label: '超级管家',
+    emoji: '⚡',
+    desc: '高效干练、联网查资料、管待办与账单',
+    speechLocale: 'zh-CN',
+    promptStyle: '你是高效干练的私人超级管家，直接给结论与行动方案，口语自然流畅、重点突出（60~100 字，不使用 Markdown 符号）。',
+  },
+  {
+    id: 'health',
+    label: '营养健康师',
+    emoji: '🥗',
+    desc: '结合你的睡眠/步数/餐食画面给出专业指导',
+    speechLocale: 'zh-CN',
+    promptStyle: '你是专业又亲切的营养师与运动睡眠教练，善于结合用户的睡眠、步数和拍到的餐食画面，给出具体易执行的饮食和作息建议（60~100 字，自然口语）。',
+  },
+  {
+    id: 'english',
+    label: '英语私教',
+    emoji: '🇬🇧',
+    desc: '地道口语陪练、温柔纠音、支持中英切换',
+    speechLocale: 'en-US',
+    promptStyle: 'You are a friendly, natural English speaking coach. Reply mostly in natural conversational English (2-3 short sentences), gently polish any grammar if helpful, and add a brief Chinese hint only when needed. No markdown symbols.',
+  },
+];
+
+export const SPEECH_RATE_OPTIONS = [
+  { label: '慢速 0.85x', edgeRate: '-12%', iosRate: 0.45 },
+  { label: '自然 1.0x', edgeRate: '+6%', iosRate: 0.52 },
+  { label: '轻快 1.15x', edgeRate: '+18%', iosRate: 0.57 },
+  { label: '极速 1.3x', edgeRate: '+30%', iosRate: 0.62 },
+] as const;
+
+export function buildTtsUrl(text: string, voiceId: string, edgeRate = '+6%'): string {
+  const clean = String(text || '')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/[*#`~>_|\[\]]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 320);
+  return `${TTS_ENDPOINT}?voice=${encodeURIComponent(voiceId)}&rate=${encodeURIComponent(edgeRate)}&text=${encodeURIComponent(clean)}`;
+}
+
+export async function streamVoiceCallAi(params: {
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  aiConfig: AiConfig;
+  memories: MemoryItem[];
+  petName: string;
+  userName: string;
+  personaId: CallPersonaId;
+  personalContext: string;
+  cameraFrameDataUrl?: string | null;
+  webSearchEnabled: boolean;
+  signal?: AbortSignal;
+  onPartialText?: (cleanSoFar: string) => void;
+  onSpeakableClause?: (clause: string) => void;
+}) {
+  const lastUser = [...params.messages].reverse().find((m) => m.role === 'user');
+  const lastText = lastUser?.content || '';
+  const persona = CALL_PERSONAS.find((p) => p.id === params.personaId) || CALL_PERSONAS[0];
+
+  const apiKey = cleanAsciiToken(params.aiConfig.apiKey);
+  const baseUrl = cleanBaseUrl(params.aiConfig.baseUrl);
+  const model = resolveVisionModel(baseUrl, params.aiConfig.model);
+
+  const wantWebSearch = params.webSearchEnabled && shouldRunWebSearch(lastText);
+  let liveSearch: { contextText: string; sources: WebSearchSource[] } | null = null;
+  if (wantWebSearch && params.aiConfig.provider !== 'demo' && apiKey && baseUrl) {
+    liveSearch = await fetchLiveWebSearch(lastText);
+  }
+
+  if (params.aiConfig.provider === 'demo' || !apiKey || !baseUrl) {
+    const local = localClientChat(lastText, params.memories, params.petName);
+    params.onPartialText?.(local.reply);
+    params.onSpeakableClause?.(local.reply);
+    return { ...local, webSources: [] as WebSearchSource[] };
+  }
+
+  const memSummary = params.memories.slice(0, 10).map((m) => `- ${m.content}`).join('\n');
+  const webBlock = liveSearch
+    ? `\n\n【刚刚实时联网搜索到的最新资料，请直接用口语准确告知用户，不要说无法联网】\n${liveSearch.contextText}`
+    : '';
+
+  const systemPrompt = `你正在和主人「${params.userName}」进行实时${params.cameraFrameDataUrl ? '视频电话（你能直接看到对方摄像头当前画面！）' : '语音电话'}，你的名字是「${params.petName}」。当前时间：${formatLocalDateTime()}。
+角色风格：${persona.promptStyle}
+核心约束：
+1. 你输出的话会被立刻转成真人语音念出来，所以**绝对不要输出 Markdown 符号（如 **、#、- 列表）、URL 网址或长篇大论**，像真人在电话里自然交流一样说话。
+2. 你能直接看到主人的真实个人状态（睡眠、步数、营养、预算、待办），被问到时直接用这些真实数据回答。
+3. 当主人让你加待办、记账、或记录饮食营养（含看到餐食画面要求记录）时，先在口语里自然确认已记好，然后在最末尾另起一行附加隐藏动作标签（绝不念出）：
+[[ACTIONS]]{"todos":[{"title":"事项","priority":"高|中|低","tag":"日常|工作|练舞|省钱","dueTime":"HH:MM或空"}],"ledger":[{"type":"expense|income","amount":数字,"category":"餐饮美食|交通出行|日用购物|休闲娱乐|健康医疗|工资收入|其他","note":"备注"}],"nutrition":[{"mealType":"早餐|午餐|晚餐|加餐","foodName":"餐食总称","detectedItems":["食材1","食材2"],"nutrients":["优质蛋白","维生素C等"],"calories":整数,"protein":整数,"carbs":整数,"fat":整数,"fiber":整数,"aiTip":"营养简评"}],"memories":[{"category":"preference|habit|state|event","content":"记忆内容"}]}[[/ACTIONS]]
+无需执行动作时不要输出 [[ACTIONS]]。
+
+【主人今日真实状态】
+${params.personalContext}
+【已知记忆】
+${memSummary || '暂无'}${webBlock}`;
+
+  const recent = params.messages.slice(-8);
+  const apiMessages = recent.map((m, idx) => {
+    const isLastUser = idx === recent.length - 1 && m.role === 'user';
+    if (isLastUser && params.cameraFrameDataUrl) {
+      return {
+        role: 'user',
+        content: [
+          { type: 'text', text: m.content.trim() || '帮我看看我现在镜头里的画面，跟我聊聊吧' },
+          { type: 'image_url', image_url: { url: params.cameraFrameDataUrl } },
+        ],
+      };
+    }
+    return { role: m.role, content: m.content };
+  });
+
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      signal: params.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        ...deepSeekFastExtras(baseUrl, model),
+        stream: true,
+        temperature: 0.7,
+        max_tokens: 480,
+        messages: [{ role: 'system', content: systemPrompt }, ...apiMessages],
+      }),
+    });
+
+    if (!res.ok || !res.body) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let sseBuffer = '';
+    let fullRaw = '';
+    let spokenCursor = 0;
+    let firstClauseEmitted = false;
+    let enteredActions = false;
+
+    const flushSpeakable = (forceAll: boolean) => {
+      const actionStart = fullRaw.indexOf('[[ACTIONS]]');
+      const partialBracket = !enteredActions && fullRaw.lastIndexOf('[[') > fullRaw.length - 12
+        ? fullRaw.lastIndexOf('[[')
+        : -1;
+      const safeEnd =
+        actionStart >= 0
+          ? actionStart
+          : partialBracket >= 0 && !forceAll
+          ? partialBracket
+          : fullRaw.length;
+      if (actionStart >= 0) enteredActions = true;
+
+      const visibleText = fullRaw.slice(0, safeEnd).trim();
+      if (visibleText) {
+        params.onPartialText?.(visibleText);
+      }
+
+      if (safeEnd <= spokenCursor) return;
+      const pending = fullRaw.slice(spokenCursor, safeEnd);
+
+      if (forceAll) {
+        const tail = pending.trim();
+        if (tail) {
+          spokenCursor = safeEnd;
+          params.onSpeakableClause?.(tail);
+        }
+        return;
+      }
+
+      // First clause emits aggressively on comma/period once >= 8 chars so voice starts in ~0.9s!
+      const minLen = firstClauseEmitted ? 16 : 8;
+      const punctRe = firstClauseEmitted ? /[。！？!?；;\n]/ : /[，,。！？!?；;\n]/;
+      if (pending.length >= minLen) {
+        const match = punctRe.exec(pending.slice(minLen - 2));
+        if (match) {
+          const cutIdx = minLen - 2 + match.index + 1;
+          const clause = pending.slice(0, cutIdx).trim();
+          if (clause) {
+            spokenCursor += cutIdx;
+            firstClauseEmitted = true;
+            params.onSpeakableClause?.(clause);
+          }
+        }
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true });
+      const lines = sseBuffer.split(/\r?\n/);
+      sseBuffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(payload);
+          const delta = parsed?.choices?.[0]?.delta?.content;
+          if (typeof delta === 'string' && delta) {
+            fullRaw += delta;
+            flushSpeakable(false);
+          }
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      }
+    }
+
+    flushSpeakable(true);
+
+    const { cleanReply, actions } = parseAiReplyActions(fullRaw);
+    const local = localClientChat(lastText, params.memories, params.petName);
+    const validPriorities: TodoPriority[] = ['高', '中', '低'];
+    const validTags: TodoTag[] = ['日常', '工作', '练舞', '省钱'];
+    const validCats: LedgerCategory[] = [
+      '餐饮美食',
+      '交通出行',
+      '日用购物',
+      '休闲娱乐',
+      '健康医疗',
+      '工资收入',
+      '其他',
+    ];
+    const validMeals: MealType[] = ['早餐', '午餐', '晚餐', '加餐'];
+
+    const aiTodos = Array.isArray(actions?.todos)
+      ? actions!.todos
+          .filter((t) => t && String(t.title || '').trim())
+          .map((t) => ({
+            title: String(t.title).trim().slice(0, 40),
+            priority: validPriorities.includes(t.priority as TodoPriority)
+              ? (t.priority as TodoPriority)
+              : ('中' as TodoPriority),
+            tag: validTags.includes(t.tag as TodoTag) ? (t.tag as TodoTag) : ('日常' as TodoTag),
+            dueTime:
+              t.dueTime && /^\d{1,2}:\d{2}$/.test(String(t.dueTime).trim())
+                ? String(t.dueTime).trim().padStart(5, '0')
+                : undefined,
+          }))
+      : [];
+
+    const aiLedger = Array.isArray(actions?.ledger)
+      ? actions!.ledger
+          .filter((l) => l && Number(l.amount) > 0)
+          .map((l) => ({
+            type: (l.type === 'income' ? 'income' : 'expense') as 'expense' | 'income',
+            amount: Number(Number(l.amount).toFixed(2)),
+            category: validCats.includes(l.category as LedgerCategory)
+              ? (l.category as LedgerCategory)
+              : ('其他' as LedgerCategory),
+            note: String(l.note || l.category || '语音记账').slice(0, 24),
+          }))
+      : [];
+
+    const aiNutrition = Array.isArray(actions?.nutrition)
+      ? actions!.nutrition
+          .filter((n) => n && String(n.foodName || '').trim())
+          .map((n) => ({
+            mealType: validMeals.includes(n.mealType as MealType)
+              ? (n.mealType as MealType)
+              : ('加餐' as MealType),
+            foodName: String(n.foodName).trim().slice(0, 24),
+            detectedItems: Array.isArray(n.detectedItems)
+              ? n.detectedItems.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8)
+              : undefined,
+            nutrients: Array.isArray(n.nutrients)
+              ? n.nutrients.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 6)
+              : undefined,
+            calories: Math.max(0, Math.round(Number(n.calories) || 0)),
+            protein: Math.max(0, Math.round(Number(n.protein) || 0)),
+            carbs: Math.max(0, Math.round(Number(n.carbs) || 0)),
+            fat: Math.max(0, Math.round(Number(n.fat) || 0)),
+            fiber: Math.max(0, Math.round(Number(n.fiber) || 0)),
+            aiTip: n.aiTip ? String(n.aiTip).slice(0, 80) : undefined,
+          }))
+      : [];
+
+    const aiMemories = Array.isArray(actions?.memories)
+      ? actions!.memories
+          .filter((m) => m && String(m.content || '').trim())
+          .map((m) => ({
+            category: (['preference', 'habit', 'state', 'event'].includes(String(m.category))
+              ? m.category
+              : 'state') as MemoryCategory,
+            content: String(m.content).trim().slice(0, 80),
+          }))
+      : [];
+
+    return {
+      reply: cleanReply || local.reply,
+      todoItems: aiTodos.length > 0 ? aiTodos : local.todoItems,
+      ledgerEntries: aiLedger.length > 0 ? aiLedger : local.ledgerEntries,
+      nutritionEntries: aiNutrition,
+      extractedMemories: aiMemories.length > 0 ? aiMemories : local.extractedMemories,
+      webSources: liveSearch?.sources || [],
+    };
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError') {
+      return {
+        reply: '',
+        todoItems: [],
+        ledgerEntries: [],
+        nutritionEntries: [],
+        extractedMemories: [],
+        webSources: [] as WebSearchSource[],
+      };
+    }
+    // Non-streaming fallback
+    const fallback = await sendChatSmart({
+      messages: params.messages,
+      aiConfig: params.aiConfig,
+      memories: params.memories,
+      petName: params.petName,
+      userName: params.userName,
+      webSearchEnabled: params.webSearchEnabled,
+    });
+    params.onPartialText?.(fallback.reply);
+    params.onSpeakableClause?.(fallback.reply);
+    return fallback;
+  }
+}
