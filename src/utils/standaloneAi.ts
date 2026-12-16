@@ -1,4 +1,4 @@
-import { AiConfig, LedgerCategory, MemoryCategory, MemoryItem, TodoPriority, TodoTag } from '../types';
+import { AiConfig, LedgerCategory, MealType, MemoryCategory, MemoryItem, TodoPriority, TodoTag } from '../types';
 
 export function isNativeFileBundle() {
   if (typeof window === 'undefined') return false;
@@ -12,33 +12,101 @@ export function isNativeFileBundle() {
 export function computeSleepScoreClient({
   inBedMinutes = 460,
   asleepMinutes = 420,
-  deepMinutes = 85,
-  remMinutes = 85,
-  awakeCount = 1,
+  deepMinutes = 0,
+  coreMinutes,
+  remMinutes = 0,
+  awakeMinutes = 0,
+  awakeCount = 0,
+  hasStageData,
 }: {
   inBedMinutes?: number;
   asleepMinutes?: number;
   deepMinutes?: number;
+  coreMinutes?: number;
   remMinutes?: number;
+  awakeMinutes?: number;
   awakeCount?: number;
+  hasStageData?: boolean;
 }) {
-  const asleepH = asleepMinutes / 60;
-  let durationScore = 50;
-  if (asleepH < 7.5) durationScore = Math.max(12, Math.round(50 - (7.5 - asleepH) * 11));
-  else if (asleepH > 9) durationScore = Math.max(35, Math.round(50 - (asleepH - 9) * 6));
-  const efficiency = inBedMinutes > 0 ? asleepMinutes / inBedMinutes : 0.88;
-  const effScore = Math.min(20, Math.max(6, Math.round((efficiency / 0.9) * 20)));
-  const stageRatio = asleepMinutes > 0 ? (deepMinutes + remMinutes) / asleepMinutes : 0.35;
-  const stageScore = Math.min(20, Math.max(6, Math.round((stageRatio / 0.38) * 20)));
-  const contScore = Math.max(2, 10 - awakeCount * 2);
-  const score = Math.min(100, Math.max(35, durationScore + effScore + stageScore + contScore));
-  const summary =
-    score >= 88
-      ? `睡眠效率 ${Math.round(efficiency * 100)}%，深睡充沛，今天元气满满！`
-      : score >= 75
-      ? `整体睡眠还不错（效率 ${Math.round(efficiency * 100)}%），早睡半小时会更好~`
-      : `昨晚睡得有点浅或时长偏短，今晚早点放下手机好好休息哦~`;
-  return { score, summary };
+  const safeAsleep = Math.max(1, asleepMinutes);
+  const safeInBed = Math.max(safeAsleep, inBedMinutes);
+  const stagesPresent = hasStageData ?? (deepMinutes > 0 || remMinutes > 0 || (coreMinutes ?? 0) > 0);
+  const safeDeep = Math.max(0, Math.min(safeAsleep, deepMinutes));
+  const safeRem = Math.max(0, Math.min(safeAsleep - safeDeep, remMinutes));
+  const safeCore =
+    typeof coreMinutes === 'number' && coreMinutes >= 0
+      ? coreMinutes
+      : stagesPresent
+      ? Math.max(0, safeAsleep - safeDeep - safeRem)
+      : 0;
+
+  // 1. Duration Score (max 40 pts; optimal adult window 7.0h - 9.0h)
+  const asleepH = safeAsleep / 60;
+  let durationScore = 40;
+  if (asleepH < 7.0) {
+    durationScore = Math.max(8, Math.round(40 - (7.0 - asleepH) * 9.5));
+  } else if (asleepH > 9.0) {
+    durationScore = Math.max(26, Math.round(40 - (asleepH - 9.0) * 5));
+  }
+
+  // 2. Deep Sleep Score (max 25 pts; optimal 15% - 25% of total sleep)
+  const deepPct = Math.round((safeDeep / safeAsleep) * 100);
+  const remPct = Math.round((safeRem / safeAsleep) * 100);
+  const corePct = stagesPresent ? Math.max(0, 100 - deepPct - remPct) : 0;
+
+  let deepScore = 18;
+  let remScore = 11;
+  if (stagesPresent) {
+    if (deepPct >= 18) deepScore = 25;
+    else if (deepPct >= 13) deepScore = Math.round(18 + ((deepPct - 13) / 5) * 7);
+    else deepScore = Math.max(5, Math.round((deepPct / 13) * 18));
+
+    // 3. REM Score (max 15 pts; optimal 18% - 25%)
+    if (remPct >= 18 && remPct <= 28) remScore = 15;
+    else if (remPct < 18) remScore = Math.max(4, Math.round((remPct / 18) * 15));
+    else remScore = Math.max(10, Math.round(15 - (remPct - 28) * 0.4));
+  } else {
+    // When no wearable stage data exists, scale neutral baseline from duration rather than faking deep/REM minutes
+    const durRatio = durationScore / 40;
+    deepScore = Math.round(20 * durRatio);
+    remScore = Math.round(12 * durRatio);
+  }
+
+  // 4. Efficiency & Continuity Score (max 20 pts)
+  const efficiency = Math.min(1, safeAsleep / safeInBed);
+  const efficiencyPct = Math.round(efficiency * 100);
+  const effPart = Math.min(14, Math.max(4, Math.round((efficiency / 0.92) * 14)));
+  const awakePenalty = Math.min(6, awakeCount * 1.5 + Math.floor(Math.max(0, awakeMinutes) / 15));
+  const continuityPart = Math.max(0, Math.round(6 - awakePenalty));
+  const efficiencyScore = effPart + continuityPart;
+
+  const score = Math.min(100, Math.max(25, durationScore + deepScore + remScore + efficiencyScore));
+
+  let summary = '';
+  if (!stagesPresent) {
+    summary = `实际睡眠 ${(safeAsleep / 60).toFixed(1)} 小时（效率 ${efficiencyPct}%），未检测到手表深睡分期，佩戴 Apple Watch 可记录完整四阶段。`;
+  } else if (score >= 88) {
+    summary = `睡眠效率 ${efficiencyPct}%，深睡占 ${deepPct}%（${safeDeep}m）、REM 占 ${remPct}%，恢复状态极佳！`;
+  } else if (score >= 75) {
+    summary = `睡眠效率 ${efficiencyPct}%，深睡 ${safeDeep}m（${deepPct}%），${deepPct < 15 ? '深睡略偏少，建议早点放下手机' : '整体睡眠节奏不错~'}`;
+  } else {
+    summary = `昨晚实际睡眠 ${(safeAsleep / 60).toFixed(1)}h、深睡 ${safeDeep}m（${deepPct}%），今晚尽量提前 30 分钟休息补觉~`;
+  }
+
+  return {
+    score,
+    summary,
+    scoreBreakdown: {
+      durationScore,
+      deepScore,
+      remScore,
+      efficiencyScore,
+      deepPct,
+      remPct,
+      corePct,
+      efficiencyPct,
+    },
+  };
 }
 
 function classifyClientLedger(text: string): { category: LedgerCategory; type: 'expense' | 'income' } {
@@ -57,21 +125,27 @@ function localClientChat(text: string, memories: MemoryItem[], petName: string) 
   const todoItems: Array<{ title: string; priority: TodoPriority; tag: TodoTag; dueTime?: string }> = [];
   const labUpdates: { coffeeCups?: number; coffeeTime?: string; sleepLatency?: number } = {};
 
-  if (/提醒我|待办|别忘了|记得去/.test(text)) {
-    const title = text.replace(/^(请)?(提醒我|待办[:：]?|别忘了|记得)/, '').trim();
+  if (/提醒我|待办|别忘了|记得去|加个.*待办|加一[个条].*待办|添加到待办|加入待办/.test(text)) {
+    const cleaned = text
+      .replace(/^(请|帮我|帮忙|麻烦|能不能|可以)?\s*(加一?[个条项]?|添加|记一?[个条]?|放进|加入)?\s*(我的)?\s*(待办事项|待办清单|待办|提醒我|别忘了|记得)\s*[:：，,的]?\s*/g, '')
+      .replace(/\s*(加[到入进]?(我的)?待办(事项|清单)?|的?待办(事项|清单)?)$/g, '')
+      .trim();
+    const title = cleaned || text.trim();
     if (title) {
       let tag: TodoTag = '日常';
-      if (/舞|运动|健身/.test(title)) tag = '练舞';
-      else if (/工作|会议/.test(title)) tag = '工作';
-      else if (/钱|买|账/.test(title)) tag = '省钱';
-      const tm = text.match(/(\d{1,2})\s*[:点]\s*(\d{2})?/);
+      if (/舞|运动|健身|拉伸|跑步/.test(title)) tag = '练舞';
+      else if (/工作|会议|汇报|邮件|客户|上班/.test(title)) tag = '工作';
+      else if (/钱|买|账|还款|缴费/.test(title)) tag = '省钱';
+      let priority: TodoPriority = '中';
+      if (/紧急|重要|马上|千万|一定/.test(text)) priority = '高';
+      const tm = text.match(/(\d{1,2})\s*[:：点]\s*(\d{1,2})?/);
       let dueTime: string | undefined;
       if (tm) {
         let h = Number(tm[1]);
         if (/晚上|下午|傍晚/.test(text) && h < 12) h += 12;
-        dueTime = `${String(h).padStart(2, '0')}:${(tm[2] || '00').padStart(2, '0')}`;
+        dueTime = `${String(h).padStart(2, '0')}:${String(tm[2] || '00').padStart(2, '0')}`;
       }
-      todoItems.push({ title, priority: '中', tag, dueTime });
+      todoItems.push({ title, priority, tag, dueTime });
     }
   }
 
@@ -100,26 +174,463 @@ function localClientChat(text: string, memories: MemoryItem[], petName: string) 
     labUpdates,
     ledgerEntries,
     todoItems,
-    tokensUsed: Math.max(40, text.length * 3),
+    nutritionEntries: [] as Array<{
+      mealType: MealType;
+      foodName: string;
+      calories: number;
+      protein: number;
+      carbs: number;
+      fat: number;
+      aiTip?: string;
+    }>,
   };
 }
 
+function cleanAsciiToken(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[^\x21-\x7E]/g, '');
+}
+
+function cleanBaseUrl(raw: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .replace(/\/+$/, '');
+  if (!/^https?:\/\/[^/\s]+/i.test(cleaned)) return '';
+  return cleaned;
+}
+
+/**
+ * Use DeepSeek's fastest, lowest-cost non-thinking mode (`thinking: { type: 'disabled' }`)
+ * on DeepSeek-V4.1-Flash (`deepseek-flash`), which natively supports both text & image vision.
+ */
+function deepSeekFastExtras(baseUrl: string, model: string): Record<string, unknown> {
+  const isDeepSeek = /deepseek/i.test(baseUrl) || /^deepseek/i.test(model);
+  if (!isDeepSeek) return {};
+  return { thinking: { type: 'disabled' } };
+}
+
+function resolveVisionModel(baseUrl: string, rawModel: string): string {
+  const cleaned = cleanAsciiToken(rawModel);
+  const isDeepSeek = /deepseek/i.test(baseUrl) || /^deepseek/i.test(cleaned);
+  if (isDeepSeek) {
+    if (!cleaned || cleaned === 'deepseek-chat' || cleaned === 'deepseek-v4-pro') {
+      return 'deepseek-flash';
+    }
+    return cleaned;
+  }
+  return cleaned || 'deepseek-flash';
+}
+
+export function compressImageFileToDataUrl(
+  file: File,
+  maxSide = 1024,
+  quality = 0.82
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      const img = new Image();
+      img.onerror = () => resolve(rawUrl);
+      img.onload = () => {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        const scale = Math.min(1, maxSide / Math.max(1, w, h));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        try {
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch {
+          resolve(rawUrl);
+        }
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function extractJsonObject<T>(raw: string): T | null {
+  const text = String(raw || '').trim();
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : text;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(candidate.slice(start, end + 1)) as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function parseReceiptWithAi(
+  imageDataUrl: string,
+  aiConfig: AiConfig
+): Promise<{
+  type: 'expense' | 'income';
+  amount: string;
+  category: LedgerCategory;
+  note: string;
+  date: string;
+  time: string;
+  reason: string;
+} | null> {
+  const apiKey = cleanAsciiToken(aiConfig.apiKey);
+  const baseUrl = cleanBaseUrl(aiConfig.baseUrl);
+  if (aiConfig.provider === 'demo' || !apiKey || !baseUrl) return null;
+
+  const today = new Date().toISOString().slice(0, 10);
+  const nowTime = new Date().toTimeString().slice(0, 5);
+  const model = resolveVisionModel(baseUrl, aiConfig.model);
+
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        ...deepSeekFastExtras(baseUrl, model),
+        temperature: 0.1,
+        max_tokens: 320,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `请识别这张支付/小票/账单截图，只返回 JSON，不要输出其他文字。格式：
+{"type":"expense或income","amount":数字,"category":"餐饮美食|交通出行|日用购物|休闲娱乐|健康医疗|工资收入|其他","note":"简短商户或商品名(12字内)","date":"YYYY-MM-DD(找不到填${today})","time":"HH:MM(找不到填${nowTime})","reason":"一句话识别说明"}`,
+              },
+              {
+                type: 'image_url',
+                image_url: { url: imageDataUrl },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const content = data?.choices?.[0]?.message?.content || '';
+    const parsed = extractJsonObject<{
+      type?: string;
+      amount?: number | string;
+      category?: string;
+      note?: string;
+      date?: string;
+      time?: string;
+      reason?: string;
+    }>(content);
+    if (!parsed) return null;
+
+    const validCats: LedgerCategory[] = [
+      '餐饮美食',
+      '交通出行',
+      '日用购物',
+      '休闲娱乐',
+      '健康医疗',
+      '工资收入',
+      '其他',
+    ];
+    const amt = Number(parsed.amount);
+    const cat = validCats.includes(parsed.category as LedgerCategory)
+      ? (parsed.category as LedgerCategory)
+      : '其他';
+
+    return {
+      type: parsed.type === 'income' ? 'income' : 'expense',
+      amount: Number.isFinite(amt) && amt > 0 ? amt.toFixed(2) : '',
+      category: cat,
+      note: String(parsed.note || cat).slice(0, 24),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.date || '')) ? String(parsed.date) : today,
+      time: /^\d{2}:\d{2}$/.test(String(parsed.time || '')) ? String(parsed.time) : nowTime,
+      reason: String(parsed.reason || '已通过 DeepSeek 视觉自动识别账单'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function parseSleepScreenshotWithAi(
+  imageDataUrl: string,
+  aiConfig: AiConfig
+): Promise<{
+  date: string;
+  bedTime: string;
+  wakeTime: string;
+  inBedMinutes: number;
+  asleepMinutes: number;
+  deepMinutes: number;
+  coreMinutes: number;
+  remMinutes: number;
+  awakeMinutes: number;
+  awakeCount: number;
+  hasStageData: boolean;
+} | null> {
+  const apiKey = cleanAsciiToken(aiConfig.apiKey);
+  const baseUrl = cleanBaseUrl(aiConfig.baseUrl);
+  if (aiConfig.provider === 'demo' || !apiKey || !baseUrl) return null;
+
+  const today = new Date().toISOString().slice(0, 10);
+  const sleepModel = resolveVisionModel(baseUrl, aiConfig.model);
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: sleepModel,
+        ...deepSeekFastExtras(baseUrl, sleepModel),
+        temperature: 0.1,
+        max_tokens: 320,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `请识别这张苹果「健康」睡眠截图中的精确数值，只返回 JSON，不要编造未出现的分期数据（截图里没有的填 0，hasStageData 填 false）。格式：
+{"date":"YYYY-MM-DD(找不到填${today})","bedTime":"HH:MM","wakeTime":"HH:MM","inBedMinutes":整数,"asleepMinutes":整数,"deepMinutes":整数,"coreMinutes":整数,"remMinutes":整数,"awakeMinutes":整数,"awakeCount":整数,"hasStageData":true或false}`,
+              },
+              {
+                type: 'image_url',
+                image_url: { url: imageDataUrl },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const content = data?.choices?.[0]?.message?.content || '';
+    const p = extractJsonObject<Record<string, unknown>>(content);
+    if (!p) return null;
+    const num = (k: string) => {
+      const v = Number(p[k]);
+      return Number.isFinite(v) && v >= 0 ? Math.round(v) : 0;
+    };
+    const asleepMinutes = num('asleepMinutes');
+    if (asleepMinutes <= 0) return null;
+    const deepMinutes = num('deepMinutes');
+    const coreMinutes = num('coreMinutes');
+    const remMinutes = num('remMinutes');
+    const awakeMinutes = num('awakeMinutes');
+    const inBedMinutes = Math.max(asleepMinutes, num('inBedMinutes') || asleepMinutes + awakeMinutes);
+    return {
+      date: /^\d{4}-\d{2}-\d{2}$/.test(String(p.date || '')) ? String(p.date) : today,
+      bedTime: /^\d{2}:\d{2}$/.test(String(p.bedTime || '')) ? String(p.bedTime) : '23:30',
+      wakeTime: /^\d{2}:\d{2}$/.test(String(p.wakeTime || '')) ? String(p.wakeTime) : '07:20',
+      inBedMinutes,
+      asleepMinutes,
+      deepMinutes,
+      coreMinutes,
+      remMinutes,
+      awakeMinutes,
+      awakeCount: num('awakeCount'),
+      hasStageData: Boolean(p.hasStageData) || deepMinutes > 0 || coreMinutes > 0 || remMinutes > 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function parseMealPhotoWithAi(
+  imageDataUrl: string,
+  aiConfig: AiConfig
+): Promise<{
+  foodName: string;
+  mealType: MealType;
+  detectedItems: string[];
+  nutrients: string[];
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  fiber: number;
+  aiTip: string;
+} | null> {
+  const apiKey = cleanAsciiToken(aiConfig.apiKey);
+  const baseUrl = cleanBaseUrl(aiConfig.baseUrl);
+  if (aiConfig.provider === 'demo' || !apiKey || !baseUrl) return null;
+
+  const hour = new Date().getHours();
+  const guessMeal: MealType =
+    hour < 10 ? '早餐' : hour < 15 ? '午餐' : hour < 21 ? '晚餐' : '加餐';
+  const model = resolveVisionModel(baseUrl, aiConfig.model);
+
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        ...deepSeekFastExtras(baseUrl, model),
+        temperature: 0.2,
+        max_tokens: 500,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `你是专业营养师。请仔细看这张餐食照片，识别图里具体有哪些食物/食材，并分析里面含有的主要营养成分，只返回 JSON，不要多余文字：
+{"foodName":"这顿饭的简洁总称(14字内)","mealType":"早餐|午餐|晚餐|加餐(不确定填${guessMeal})","detectedItems":["食物1(估算份量)","食物2(估算份量)"],"nutrients":["优质蛋白","维生素C","膳食纤维","钙/铁/健康脂肪等具体营养亮点，3-6个"],"calories":总热量整数千卡,"protein":蛋白质整数克,"carbs":碳水整数克,"fat":脂肪整数克,"fiber":膳食纤维整数克,"aiTip":"40字内通俗营养点评：说明这餐营养优势与下一餐搭配建议"}`,
+              },
+              {
+                type: 'image_url',
+                image_url: { url: imageDataUrl },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const p = extractJsonObject<Record<string, unknown>>(data?.choices?.[0]?.message?.content || '');
+    if (!p) return null;
+    const num = (k: string) => {
+      const v = Number(p[k]);
+      return Number.isFinite(v) && v >= 0 ? Math.round(v) : 0;
+    };
+    const validMeals: MealType[] = ['早餐', '午餐', '晚餐', '加餐'];
+    const mealType = validMeals.includes(p.mealType as MealType) ? (p.mealType as MealType) : guessMeal;
+    const detectedItems = Array.isArray(p.detectedItems)
+      ? p.detectedItems.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 10)
+      : [];
+    const nutrients = Array.isArray(p.nutrients)
+      ? p.nutrients.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8)
+      : [];
+    return {
+      foodName: String(p.foodName || detectedItems[0] || '拍照餐食').slice(0, 24),
+      mealType,
+      detectedItems,
+      nutrients,
+      calories: Math.max(10, num('calories')),
+      protein: num('protein'),
+      carbs: num('carbs'),
+      fat: num('fat'),
+      fiber: num('fiber'),
+      aiTip: String(p.aiTip || '营养搭配很不错，记得搭配适量蔬菜和饮水哦~').slice(0, 80),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function analyzeWeeklyReportWithAi(
+  summaryContext: string,
+  aiConfig: AiConfig
+): Promise<{ findings: string[]; advice: string } | null> {
+  const apiKey = cleanAsciiToken(aiConfig.apiKey);
+  const baseUrl = cleanBaseUrl(aiConfig.baseUrl);
+  if (aiConfig.provider === 'demo' || !apiKey || !baseUrl) return null;
+  const reportModel = cleanAsciiToken(aiConfig.model) || 'deepseek-flash';
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: reportModel,
+        ...deepSeekFastExtras(baseUrl, reportModel),
+        temperature: 0.6,
+        max_tokens: 400,
+        messages: [
+          {
+            role: 'system',
+            content: '你是温柔体贴的个人健康与生活分析助手「贝和团」。根据用户本周数据输出严格 JSON：{"findings":["发现1","发现2","发现3"],"advice":"一句实用暖心建议"}，不要输出多余文字。',
+          },
+          { role: 'user', content: summaryContext },
+        ],
+      }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const parsed = extractJsonObject<{ findings?: string[]; advice?: string }>(
+      data?.choices?.[0]?.message?.content || ''
+    );
+    if (!parsed || !Array.isArray(parsed.findings) || parsed.findings.length === 0) return null;
+    return {
+      findings: parsed.findings.slice(0, 4).map((x) => String(x)),
+      advice: String(parsed.advice || '下周继续保持规律作息与轻运动，加油哦~'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+interface AiActionPayload {
+  todos?: Array<{ title?: string; priority?: string; tag?: string; dueTime?: string }>;
+  ledger?: Array<{ type?: string; amount?: number | string; category?: string; note?: string }>;
+  nutrition?: Array<{
+    mealType?: string;
+    foodName?: string;
+    detectedItems?: string[];
+    nutrients?: string[];
+    calories?: number | string;
+    protein?: number | string;
+    carbs?: number | string;
+    fat?: number | string;
+    fiber?: number | string;
+    aiTip?: string;
+  }>;
+  memories?: Array<{ category?: string; content?: string }>;
+}
+
+function parseAiReplyActions(rawReply: string): { cleanReply: string; actions: AiActionPayload | null } {
+  const match = rawReply.match(/\[\[ACTIONS\]\]([\s\S]*?)\[\[\/ACTIONS\]\]/);
+  if (!match) {
+    return { cleanReply: rawReply.trim(), actions: null };
+  }
+  const cleanReply = rawReply.replace(/\[\[ACTIONS\]\][\s\S]*?\[\[\/ACTIONS\]\]/g, '').trim();
+  const actions = extractJsonObject<AiActionPayload>(match[1]);
+  return { cleanReply, actions };
+}
+
 export async function sendChatSmart(params: {
-  messages: Array<{ role: string; content: string }>;
+  messages: Array<{ role: string; content: string; images?: string[] }>;
   aiConfig: AiConfig;
   memories: MemoryItem[];
   petName: string;
   userName: string;
 }) {
-  const lastText = [...params.messages].reverse().find((m) => m.role === 'user')?.content || '';
+  const lastUser = [...params.messages].reverse().find((m) => m.role === 'user');
+  const lastText = lastUser?.content || '';
+  const hasAnyImage = params.messages.some((m) => Array.isArray(m.images) && m.images.length > 0);
 
-  if (!isNativeFileBundle()) {
+  if (!isNativeFileBundle() && !hasAnyImage) {
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          messages: params.messages,
+          messages: params.messages.map((m) => ({ role: m.role, content: m.content })),
           provider: params.aiConfig.provider,
           apiKey: params.aiConfig.apiKey,
           baseUrl: params.aiConfig.baseUrl,
@@ -135,56 +646,178 @@ export async function sendChatSmart(params: {
           return await res.json();
         }
       }
-      if (res.status !== 404) {
-        const contentType = res.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
-          const data = await res.json();
-          throw new Error(data.error || '请求失败');
-        }
-      }
-    } catch (err) {
-      // Fall through cleanly when running without local Node backend (e.g., iOS LocalWebServer / static bundle)
-      if (err instanceof Error && err.message !== 'Failed to fetch' && !/JSON|Unexpected token/i.test(err.message)) {
-        // Still allow fallback to direct API / local client mode
-      }
+    } catch {
+      // Fall through cleanly when running without local Node backend
     }
   }
 
-  // Standalone TestFlight iOS App mode (file://)
-  if (params.aiConfig.provider !== 'demo' && params.aiConfig.apiKey && params.aiConfig.baseUrl) {
+  // Direct OpenAI-compatible API call (DeepSeek-V4.1-Flash vision + fast non-thinking mode, no VPN needed!)
+  const apiKey = cleanAsciiToken(params.aiConfig.apiKey);
+  const baseUrl = cleanBaseUrl(params.aiConfig.baseUrl);
+  const model = resolveVisionModel(baseUrl, params.aiConfig.model);
+
+  if (params.aiConfig.provider !== 'demo' && apiKey && baseUrl) {
     try {
-      const baseUrl = params.aiConfig.baseUrl.replace(/\/+$/, '');
-      const memSummary = params.memories.slice(0, 15).map((m) => `- [${m.category}] ${m.content}`).join('\n');
+      const memSummary = params.memories.slice(0, 12).map((m) => `- [${m.category}] ${m.content}`).join('\n');
+      const recent = params.messages.slice(-10);
+      // Keep full image data on the most recent 2 image-bearing messages so latency & cost stay minimal
+      const imageIndices = new Set<number>();
+      for (let i = recent.length - 1; i >= 0 && imageIndices.size < 2; i--) {
+        if (recent[i].images && recent[i].images!.length > 0) {
+          imageIndices.add(i);
+        }
+      }
+
+      const apiMessages = recent.map((m, idx) => {
+        if (m.role === 'user' && m.images && m.images.length > 0 && imageIndices.has(idx)) {
+          const parts: Array<Record<string, unknown>> = [
+            {
+              type: 'text',
+              text: m.content.trim() || '请看看这张图片，告诉我看到了什么或给点实用建议~',
+            },
+            ...m.images.slice(0, 4).map((url) => ({
+              type: 'image_url',
+              image_url: { url },
+            })),
+          ];
+          return { role: 'user', content: parts };
+        }
+        return {
+          role: m.role,
+          content:
+            m.content ||
+            (m.images && m.images.length > 0 ? `[用户发送了 ${m.images.length} 张图片]` : ''),
+        };
+      });
+
+      const systemPrompt = `你是住在 iPhone 里的温柔聪明 AI 伴侣「${params.petName}」，主人是「${params.userName}」。
+你具备：
+1. 直接看懂用户发来的图片（美食、穿搭、小票、日程截图等）并给出实用贴心的回复。
+2. 帮用户把事项直接添加到「我的待办事项」、记账到「记账本」、记录饮食到「营养记录」、保存重要偏好到「记忆中心」。
+
+规则：
+- 回复温柔简洁自然（平时 120 字内即可，看图详解可适当展开）。
+- **当用户明确让你加待办、提醒某事、或把截图里的事项加入待办时**（或让你记账、记饮食营养、记住某件事时），先正常用自然中文回复确认已加好，然后在回复最末尾另起一行附加一段隐藏动作标记（只包含本次需要执行的字段）：
+[[ACTIONS]]{"todos":[{"title":"具体事项","priority":"高|中|低","tag":"日常|工作|练舞|省钱","dueTime":"HH:MM或空"}],"ledger":[{"type":"expense|income","amount":数字,"category":"餐饮美食|交通出行|日用购物|休闲娱乐|健康医疗|工资收入|其他","note":"简短备注"}],"nutrition":[{"mealType":"早餐|午餐|晚餐|加餐","foodName":"餐食总称","detectedItems":["食材1","食材2"],"nutrients":["优质蛋白","维生素C等"],"calories":整数,"protein":整数,"carbs":整数,"fat":整数,"fiber":整数,"aiTip":"营养简评"}],"memories":[{"category":"preference|habit|state|event","content":"记忆内容"}]}[[/ACTIONS]]
+- 如果只是普通聊天不需要添加任何待办/账单/营养/记忆，就**不要**输出 [[ACTIONS]]。
+已知记忆：
+${memSummary || '暂无'}`;
+
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${params.aiConfig.apiKey}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
-          model: params.aiConfig.model,
-          messages: [
-            {
-              role: 'system',
-              content: `你是住在 iPhone 里的可爱 AI 宠物「${params.petName}」，主人是「${params.userName}」。已知记忆：\n${memSummary}`,
-            },
-            ...params.messages.slice(-10),
-          ],
-          temperature: 0.75,
+          model,
+          ...deepSeekFastExtras(baseUrl, model),
+          messages: [{ role: 'system', content: systemPrompt }, ...apiMessages],
+          temperature: 0.65,
+          max_tokens: 800,
         }),
       });
       if (res.ok) {
         const data = await res.json();
+        const rawReply = String(data?.choices?.[0]?.message?.content || '');
+        const { cleanReply, actions } = parseAiReplyActions(rawReply);
         const local = localClientChat(lastText, params.memories, params.petName);
+
+        const validPriorities: TodoPriority[] = ['高', '中', '低'];
+        const validTags: TodoTag[] = ['日常', '工作', '练舞', '省钱'];
+        const validCats: LedgerCategory[] = [
+          '餐饮美食',
+          '交通出行',
+          '日用购物',
+          '休闲娱乐',
+          '健康医疗',
+          '工资收入',
+          '其他',
+        ];
+        const validMeals: MealType[] = ['早餐', '午餐', '晚餐', '加餐'];
+
+        const aiTodos = Array.isArray(actions?.todos)
+          ? actions!.todos
+              .filter((t) => t && String(t.title || '').trim())
+              .map((t) => ({
+                title: String(t.title).trim().slice(0, 40),
+                priority: validPriorities.includes(t.priority as TodoPriority)
+                  ? (t.priority as TodoPriority)
+                  : ('中' as TodoPriority),
+                tag: validTags.includes(t.tag as TodoTag) ? (t.tag as TodoTag) : ('日常' as TodoTag),
+                dueTime:
+                  t.dueTime && /^\d{1,2}:\d{2}$/.test(String(t.dueTime).trim())
+                    ? String(t.dueTime).trim().padStart(5, '0')
+                    : undefined,
+              }))
+          : [];
+
+        const aiLedger = Array.isArray(actions?.ledger)
+          ? actions!.ledger
+              .filter((l) => l && Number(l.amount) > 0)
+              .map((l) => ({
+                type: (l.type === 'income' ? 'income' : 'expense') as 'expense' | 'income',
+                amount: Number(Number(l.amount).toFixed(2)),
+                category: validCats.includes(l.category as LedgerCategory)
+                  ? (l.category as LedgerCategory)
+                  : ('其他' as LedgerCategory),
+                note: String(l.note || l.category || 'AI记账').slice(0, 24),
+              }))
+          : [];
+
+        const aiNutrition = Array.isArray(actions?.nutrition)
+          ? actions!.nutrition
+              .filter((n) => n && String(n.foodName || '').trim())
+              .map((n) => ({
+                mealType: validMeals.includes(n.mealType as MealType)
+                  ? (n.mealType as MealType)
+                  : ('加餐' as MealType),
+                foodName: String(n.foodName).trim().slice(0, 24),
+                detectedItems: Array.isArray(n.detectedItems)
+                  ? n.detectedItems.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8)
+                  : undefined,
+                nutrients: Array.isArray(n.nutrients)
+                  ? n.nutrients.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 6)
+                  : undefined,
+                calories: Math.max(0, Math.round(Number(n.calories) || 0)),
+                protein: Math.max(0, Math.round(Number(n.protein) || 0)),
+                carbs: Math.max(0, Math.round(Number(n.carbs) || 0)),
+                fat: Math.max(0, Math.round(Number(n.fat) || 0)),
+                fiber: Math.max(0, Math.round(Number(n.fiber) || 0)),
+                aiTip: n.aiTip ? String(n.aiTip).slice(0, 80) : undefined,
+              }))
+          : [];
+
+        const aiMemories = Array.isArray(actions?.memories)
+          ? actions!.memories
+              .filter((m) => m && String(m.content || '').trim())
+              .map((m) => ({
+                category: (['preference', 'habit', 'state', 'event'].includes(String(m.category))
+                  ? m.category
+                  : 'state') as MemoryCategory,
+                content: String(m.content).trim().slice(0, 80),
+              }))
+          : [];
+
         return {
-          ...local,
-          reply: data?.choices?.[0]?.message?.content || local.reply,
-          tokensUsed: data?.usage?.total_tokens || local.tokensUsed,
+          reply: cleanReply || local.reply,
+          todoItems: aiTodos.length > 0 ? aiTodos : local.todoItems,
+          ledgerEntries: aiLedger.length > 0 ? aiLedger : local.ledgerEntries,
+          nutritionEntries: aiNutrition,
+          extractedMemories: aiMemories.length > 0 ? aiMemories : local.extractedMemories,
+          labUpdates: local.labUpdates,
         };
       }
     } catch {
       // fallback cleanly to local client mode
     }
+  }
+
+  if (hasAnyImage && (!apiKey || params.aiConfig.provider === 'demo')) {
+    return {
+      ...localClientChat(lastText, params.memories, params.petName),
+      reply: '已收到图片，请先开启 DeepSeek 接口后即可直接识图回复哦~',
+    };
   }
 
   return localClientChat(lastText, params.memories, params.petName);
