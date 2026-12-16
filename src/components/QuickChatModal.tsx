@@ -7,10 +7,13 @@ import {
   ImagePlus,
   MessageSquarePlus,
   Mic,
+  MicOff,
+  Phone,
   Salad,
   Send,
   Sparkles,
   Trash2,
+  Video,
   Wallet,
   X,
 } from 'lucide-react';
@@ -32,6 +35,8 @@ interface QuickChatModalProps {
   onOpenTodos: () => void;
   onOpenLedger: () => void;
   onOpenNutrition: () => void;
+  onStartVoiceCall: () => void;
+  onStartVideoCall: () => void;
   onClose: () => void;
 }
 
@@ -57,18 +62,70 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
   onOpenTodos,
   onOpenLedger,
   onOpenNutrition,
+  onStartVoiceCall,
+  onStartVideoCall,
   onClose,
 }) => {
   const [text, setText] = useState('');
   const [pendingImages, setPendingImages] = useState<string[]>([]);
   const [uploadingImg, setUploadingImg] = useState(false);
   const [listening, setListening] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [showSessions, setShowSessions] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [expandedSourcesMsgId, setExpandedSourcesMsgId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const voicePrefixRef = useRef<string>('');
+  const listeningRef = useRef<boolean>(false);
+  const webRecRef = useRef<unknown>(null);
+
+  useEffect(() => {
+    listeningRef.current = listening;
+  }, [listening]);
+
+  // Listen to native iOS SFSpeechRecognizer events for real-time speech-to-text in chat!
+  useEffect(() => {
+    const onNativeVoice = (ev: Event) => {
+      if (!listeningRef.current) return;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const d = (ev as CustomEvent).detail as any;
+      if (!d) return;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const bridge = (window as any)?.webkit?.messageHandlers?.voiceCall;
+      if (d.type === 'ready') {
+        bridge?.postMessage({ action: 'startListening', locale: 'zh-CN' });
+      } else if (d.type === 'partial' && typeof d.text === 'string') {
+        const prefix = voicePrefixRef.current;
+        setText(prefix ? `${prefix} ${d.text}` : d.text);
+      } else if (d.type === 'final' && typeof d.text === 'string') {
+        const prefix = voicePrefixRef.current;
+        const combined = prefix ? `${prefix} ${d.text.trim()}` : d.text.trim();
+        setText(combined);
+        setListening(false);
+        bridge?.postMessage({ action: 'endCall' });
+      } else if (d.type === 'idle') {
+        setListening(false);
+        bridge?.postMessage({ action: 'endCall' });
+      } else if (d.type === 'error') {
+        setVoiceError(String(d.message || '语音转文字失败'));
+        setListening(false);
+        bridge?.postMessage({ action: 'endCall' });
+      }
+    };
+
+    window.addEventListener('nativeVoiceEvent', onNativeVoice);
+    return () => {
+      window.removeEventListener('nativeVoiceEvent', onNativeVoice);
+      if (listeningRef.current) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (window as any)?.webkit?.messageHandlers?.voiceCall?.postMessage({ action: 'endCall' });
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      try { (webRecRef.current as any)?.stop?.(); } catch {}
+    };
+  }, []);
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) || sessions[0];
@@ -97,27 +154,54 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
     }
   };
 
-  const startVoice = () => {
+  const toggleVoiceToText = () => {
+    setVoiceError(null);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const bridge = (window as any)?.webkit?.messageHandlers?.voiceCall;
+
+    if (listening) {
+      if (bridge) {
+        bridge.postMessage({ action: 'commitListening' });
+      } else {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        try { (webRecRef.current as any)?.stop?.(); } catch {}
+        setListening(false);
+      }
+      return;
+    }
+
+    voicePrefixRef.current = text.trim();
+
+    if (bridge) {
+      setListening(true);
+      bridge.postMessage({ action: 'startCall', locale: 'zh-CN' });
+      return;
+    }
+
     const SpeechRec =
       (window as unknown as { webkitSpeechRecognition?: new () => unknown; SpeechRecognition?: new () => unknown })
         .webkitSpeechRecognition ||
       (window as unknown as { SpeechRecognition?: new () => unknown }).SpeechRecognition;
 
     if (!SpeechRec) {
-      setText((prev) => prev || '帮我加个今晚9点拉伸放松的待办');
+      setVoiceError('当前浏览器不支持网页语音转文字，在 iPhone App 内已原生支持中文语音转文字~');
       return;
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const recognition = new (SpeechRec as any)();
     recognition.lang = 'zh-CN';
-    recognition.interimResults = false;
+    recognition.interimResults = true;
+    webRecRef.current = recognition;
     setListening(true);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     recognition.onresult = (event: any) => {
-      const spoken = event.results?.[0]?.[0]?.transcript || '';
-      setText((prev) => (prev ? `${prev} ${spoken}` : spoken));
-      setListening(false);
+      let spoken = '';
+      for (let i = 0; i < event.results.length; i++) {
+        spoken += event.results[i][0]?.transcript || '';
+      }
+      const prefix = voicePrefixRef.current;
+      setText(prefix ? `${prefix} ${spoken.trim()}` : spoken.trim());
     };
     recognition.onerror = () => setListening(false);
     recognition.onend = () => setListening(false);
@@ -469,24 +553,63 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
 
         {/* Bottom Input Dock */}
         <div className="bg-white/95 backdrop-blur-md border-t border-pink-100 px-3 pt-2 pb-safe shrink-0 space-y-2">
-          {/* Web Search Status & Toggle Strip */}
-          <div className="flex items-center justify-between px-0.5">
+          {/* Web Search + Voice/Video Call Quick Strip */}
+          <div className="flex items-center justify-between gap-1.5 px-0.5">
             <button
               type="button"
               onClick={onToggleWebSearch}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border transition ${
                 webSearchEnabled
                   ? 'bg-[#EAF6FF] border-[#7CC4FA] text-[#0B74B8]'
                   : 'bg-[#F5F3F4] border-gray-200 text-[#8E7F85]'
               }`}
             >
               <Globe className="w-3.5 h-3.5" />
-              {webSearchEnabled ? '联网搜索已开启 ✓' : '联网搜索已关闭'}
+              {webSearchEnabled ? '联网开 ✓' : '联网关'}
             </button>
-            <span className="text-[10px] text-[#9A8990]">
-              支持查实时天气 · 新闻 · 汇率 · 识图 · 加待办
-            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (listening) toggleVoiceToText();
+                  onClose();
+                  onStartVoiceCall();
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#F3EEFF] border border-purple-200/80 text-[11px] font-bold text-[#7A5AF8]"
+              >
+                <Phone className="w-3 h-3" /> 语音电话
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (listening) toggleVoiceToText();
+                  onClose();
+                  onStartVideoCall();
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-[11px] font-bold shadow-xs"
+              >
+                <Video className="w-3 h-3" /> 视频电话
+              </button>
+            </div>
           </div>
+
+          {listening && (
+            <div className="rounded-xl bg-[#FFF0F4] border border-pink-200 px-3 py-1.5 flex items-center justify-between text-[11px] text-[#E11D48] font-semibold">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-[#F43F5E] animate-ping" />
+                正在实时语音转文字，直接说话即可...
+              </span>
+              <button type="button" onClick={toggleVoiceToText} className="underline">
+                说完
+              </button>
+            </div>
+          )}
+
+          {voiceError && (
+            <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-[11px] text-amber-800">
+              {voiceError}
+            </div>
+          )}
 
           {/* Pending Image Previews */}
           {pendingImages.length > 0 && (
@@ -542,15 +665,15 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
 
             <button
               type="button"
-              onClick={startVoice}
+              onClick={toggleVoiceToText}
               className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 transition ${
                 listening
-                  ? 'bg-[#FFEAF0] border-[#FF7E97] text-[#F45D7D]'
+                  ? 'bg-[#F43F5E] border-[#F43F5E] text-white animate-pulse'
                   : 'bg-[#FAF8F9] border-pink-100 text-[#7A6B70]'
               }`}
-              title="语音输入"
+              title={listening ? '点击结束语音转文字' : '语音转文字'}
             >
-              <Mic className="w-4 h-4" />
+              {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
             </button>
 
             <input

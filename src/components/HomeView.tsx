@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Activity, CalendarDays, Camera, CheckSquare, MessageCircle, Moon, Salad, Sparkles, Utensils, Wallet, Wifi } from 'lucide-react';
+import { Activity, CalendarDays, Camera, CheckSquare, MessageCircle, Moon, Phone, Salad, Sparkles, Utensils, Video, Wallet, Wifi } from 'lucide-react';
 import { AiConfig, DailyStepsRecord, LedgerEntry, MemoryItem, NutritionEntry, SleepRecord, TodoItem, UserProfile } from '../types';
 
 interface HomeViewProps {
@@ -14,6 +14,8 @@ interface HomeViewProps {
   onSendMessage: (text: string) => void;
   onFeedRice: () => void;
   onOpenQuickChat: () => void;
+  onOpenVoiceCall: () => void;
+  onOpenVideoCall: () => void;
   onOpenReport: () => void;
   onOpenLedger: () => void;
   onOpenDance: () => void;
@@ -45,6 +47,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onSendMessage,
   onFeedRice,
   onOpenQuickChat,
+  onOpenVoiceCall,
+  onOpenVideoCall,
   onOpenReport,
   onOpenLedger,
   onOpenDance,
@@ -142,10 +146,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <Utensils className="w-3 h-3" /> 喂白饭 🍚
             </button>
             <button
-              onClick={onOpenQuickChat}
+              onClick={onOpenVoiceCall}
+              className="px-2.5 py-1 rounded-full bg-gradient-to-r from-[#8B6CE8] to-[#A78BFA] text-white text-[11px] font-semibold shadow-xs flex items-center gap-1 active:scale-95 transition"
+            >
+              <Phone className="w-3 h-3" /> 语音电话
+            </button>
+            <button
+              onClick={onOpenVideoCall}
               className="px-2.5 py-1 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-[11px] font-semibold shadow-xs flex items-center gap-1 active:scale-95 transition"
             >
-              <MessageCircle className="w-3 h-3" /> 找猫咪聊
+              <Video className="w-3 h-3" /> 视频电话
+            </button>
+            <button
+              onClick={onOpenQuickChat}
+              className="px-2 py-1 rounded-full bg-white/90 text-[11px] font-semibold text-[#5A4B50] shadow-xs flex items-center gap-1"
+            >
+              <MessageCircle className="w-3 h-3 text-[#F45D7D]" /> 文字聊
             </button>
             <button
               onClick={onOpenAiSettings}
