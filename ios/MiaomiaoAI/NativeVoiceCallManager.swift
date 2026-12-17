@@ -4,34 +4,42 @@ import QuartzCore
 import Speech
 import WebKit
 
-/// Native iOS Voice & Video Call Audio Engine:
-/// - Real-time Mandarin/English streaming ASR via Apple Speech.framework (`SFSpeechRecognizer` + `AVAudioEngine`)
-/// - Hardware acoustic echo cancellation via `.voiceChat` audio mode + `.defaultToSpeaker`
-/// - Real-time mic & AI speaker amplitude metering for Doubao-style reactive orb animation
-/// - Auto end-of-speech silence detection (~1.1s pause) for hands-free continuous conversation
-/// - Native `AVAudioPlayer` playback for neural HD MP3 TTS + zero-latency `AVSpeechSynthesizer` fast mode + 0ms interrupt
-final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
+/// Native iOS Full-Duplex Voice & Video Call Audio Engine:
+/// - Apple VPIO Hardware Acoustic Echo Cancellation (`setVoiceProcessingEnabled(true)` + `.voiceChat`)
+/// - Plays Neural HD MP3 audio through `AVAudioPlayerNode` on the SAME `AVAudioEngine` so hardware AEC cancels AI's own speaker output
+/// - Keeps `SFSpeechRecognizer` alive even while AI is speaking -> TRUE Doubao-style auto barge-in ("你一开口说话 AI 立刻停嘴并无缝继续听你讲完")
+/// - Dual echo protection: Hardware VPIO AEC + transcript echo filter against `currentSpokenText`
+/// - Zero-latency local `AVSpeechSynthesizer` fallback + real-time mic amplitude metering
+final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
     static let shared = NativeVoiceCallManager()
 
     private weak var webView: WKWebView?
     private let audioEngine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private let ttsPlaybackFormat = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+    private var engineConfigured = false
+    private var playerAttached = false
+
     private var speechRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
 
-    private var audioPlayer: AVAudioPlayer?
     private let synthesizer = AVSpeechSynthesizer()
     private var activeDownloadTask: URLSessionDataTask?
+    private var activeTempAudioURL: URL?
 
     private var silenceTimer: Timer?
-    private var speakMeterTimer: Timer?
+    private var speakPulseTimer: Timer?
     private var lastTranscript: String = ""
+    private var currentSpokenText: String = ""
     private var currentLocaleId: String = "zh-CN"
     private var isListening: Bool = false
+    private var isMuted: Bool = false
     private var isSpeaking: Bool = false
     private var callActive: Bool = false
     private var currentSpeakToken: String = ""
     private var lastMicMeterTs: TimeInterval = 0
+    private var speakStartedAt: TimeInterval = 0
 
     override init() {
         super.init()
@@ -53,11 +61,13 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
                 self.startCall(localeId: locale)
             case "startListening":
                 let locale = (dict["locale"] as? String) ?? self.currentLocaleId
-                self.startListening(localeId: locale)
+                self.isMuted = false
+                self.startRecognitionSession(localeId: locale)
             case "stopListening":
-                self.stopListeningInternal(emitFinalIfAny: false)
+                self.isMuted = true
+                self.stopRecognitionOnly(emitFinalIfAny: false)
             case "commitListening":
-                self.stopListeningInternal(emitFinalIfAny: true)
+                self.stopRecognitionOnly(emitFinalIfAny: true)
             case "speakUrl":
                 let url = (dict["url"] as? String) ?? ""
                 let token = (dict["token"] as? String) ?? ""
@@ -81,11 +91,12 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
         }
     }
 
-    // MARK: - Permissions & Audio Session
+    // MARK: - Permissions & Full-Duplex VPIO Audio Engine
 
     private func startCall(localeId: String) {
         currentLocaleId = localeId
         callActive = true
+        isMuted = false
 
         SFSpeechRecognizer.requestAuthorization { [weak self] speechStatus in
             AVAudioSession.sharedInstance().requestRecordPermission { micGranted in
@@ -100,6 +111,7 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
                         return
                     }
                     self.configureCallAudioSession()
+                    self.ensureAudioEngineRunning()
                     self.emit(["type": "ready"])
                 }
             }
@@ -112,11 +124,10 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
             try session.setCategory(
                 .playAndRecord,
                 mode: .voiceChat,
-                options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
+                options: [.defaultToSpeaker, .allowBluetoothA2DP]
             )
             try session.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
-            // Fallback to standard playAndRecord if voiceChat fails on a specific audio route
             try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, options: [.defaultToSpeaker])
             try? AVAudioSession.sharedInstance().setActive(true)
         }
@@ -132,16 +143,71 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
         }
     }
 
-    // MARK: - Streaming Speech Recognition
+    private func ensureAudioEngineRunning() {
+        if audioEngine.isRunning && engineConfigured {
+            return
+        }
 
-    private func startListening(localeId: String) {
-        guard callActive else { return }
+        if !playerAttached {
+            audioEngine.attach(playerNode)
+            playerAttached = true
+        }
+
+        let inputNode = audioEngine.inputNode
+        // Enable Apple hardware VPIO acoustic echo cancellation so speaker output doesn't echo into mic!
+        if !inputNode.isVoiceProcessingEnabled {
+            do {
+                try inputNode.setVoiceProcessingEnabled(true)
+            } catch {
+                // Continue with system .voiceChat AEC if VPIO fails on an unusual route
+            }
+        }
+
+        // Connect playerNode with a fixed canonical 24kHz mono PCM format matching edge-tts MP3 output;
+        // mainMixerNode handles sample-rate/channel conversion to VPIO hardware automatically.
+        audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: ttsPlaybackFormat)
+
+        inputNode.removeTap(onBus: 0)
+        let format = inputNode.outputFormat(forBus: 0)
+        if format.sampleRate > 0 && format.channelCount > 0 {
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+                guard let self = self else { return }
+                if self.isListening && !self.isMuted {
+                    self.recognitionRequest?.append(buffer)
+                }
+
+                let now = CACurrentMediaTime()
+                if now - self.lastMicMeterTs >= 0.085 {
+                    self.lastMicMeterTs = now
+                    let level = self.computeRMS(buffer: buffer)
+                    DispatchQueue.main.async {
+                        if self.callActive && !self.isMuted {
+                            self.emit(["type": "level", "value": level])
+                        }
+                    }
+                }
+            }
+        }
+
+        audioEngine.prepare()
+        do {
+            try audioEngine.start()
+            engineConfigured = true
+        } catch {
+            engineConfigured = false
+            emit(["type": "error", "message": "启动通话音频引擎失败：\(error.localizedDescription)"])
+        }
+    }
+
+    // MARK: - Full-Duplex Streaming Speech Recognition (Alive even while AI speaks!)
+
+    private func startRecognitionSession(localeId: String) {
+        guard callActive, !isMuted else { return }
         currentLocaleId = localeId
 
-        // Ensure AI playback is stopped cleanly before listening
-        interruptPlayback(notify: false)
-        stopListeningInternal(emitFinalIfAny: false)
+        stopRecognitionOnly(emitFinalIfAny: false)
         configureCallAudioSession()
+        ensureAudioEngineRunning()
 
         let preferred = SFSpeechRecognizer(locale: Locale(identifier: localeId))
         let recognizer = preferred ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) ?? SFSpeechRecognizer()
@@ -160,49 +226,25 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
         lastTranscript = ""
         isListening = true
 
-        let inputNode = audioEngine.inputNode
-        inputNode.removeTap(onBus: 0)
-        let format = inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 && format.channelCount > 0 else {
-            isListening = false
-            emit(["type": "error", "message": "麦克风音频格式初始化失败，请重新点击连麦"])
-            return
+        if !isSpeaking {
+            emit(["type": "listening"])
         }
-
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self = self else { return }
-            self.recognitionRequest?.append(buffer)
-
-            // Throttle mic RMS amplitude updates to ~11Hz for smooth orb visualizer
-            let now = CACurrentMediaTime()
-            if now - self.lastMicMeterTs >= 0.09 {
-                self.lastMicMeterTs = now
-                let level = self.computeRMS(buffer: buffer)
-                DispatchQueue.main.async {
-                    if self.isListening {
-                        self.emit(["type": "level", "value": level])
-                    }
-                }
-            }
-        }
-
-        audioEngine.prepare()
-        do {
-            try audioEngine.start()
-        } catch {
-            isListening = false
-            emit(["type": "error", "message": "启动麦克风失败：\(error.localizedDescription)"])
-            return
-        }
-
-        emit(["type": "listening"])
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
-                guard let self = self, self.isListening else { return }
+                guard let self = self, self.isListening, self.callActive else { return }
                 if let result = result {
                     let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !text.isEmpty {
+                        // If AI is currently speaking, check whether this is REAL user barge-in vs speaker echo!
+                        if self.isSpeaking {
+                            if self.isLikelyEchoOfAi(text) {
+                                return
+                            }
+                            // Real human speech detected while AI is talking -> INSTANT AUTO BARGE-IN!
+                            self.interruptPlayback(notify: false)
+                            self.emit(["type": "autoInterrupt", "text": text])
+                        }
                         self.lastTranscript = text
                         self.emit(["type": "partial", "text": text])
                         self.resetSilenceTimer()
@@ -213,20 +255,44 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
                     }
                 }
                 if error != nil && self.isListening {
-                    if !self.lastTranscript.isEmpty {
+                    if !self.lastTranscript.isEmpty && !self.isSpeaking {
                         self.finalizeCurrentUtterance()
                     } else {
-                        self.stopListeningInternal(emitFinalIfAny: false)
-                        self.emit(["type": "idle"])
+                        self.stopRecognitionOnly(emitFinalIfAny: false)
+                        if !self.isSpeaking && !self.isMuted {
+                            self.emit(["type": "idle"])
+                        }
                     }
                 }
             }
         }
     }
 
+    /// Filter out residual speaker echo if any leaks through AEC while AI is speaking.
+    private func isLikelyEchoOfAi(_ heard: String) -> Bool {
+        // Ignore the first 350ms right after playback starts (acoustic transient)
+        if CACurrentMediaTime() - speakStartedAt < 0.35 {
+            return true
+        }
+        let cleanHeard = heard.replacingOccurrences(of: "[\\s，。！？,.!?~～]", with: "", options: .regularExpression)
+        if cleanHeard.isEmpty { return true }
+
+        // Single-char interrupt cues are allowed immediately ("停", "等", "别", "喂")
+        let explicitStopWords = ["停", "等", "别", "不", "喂", "嗨", "哈", "闭"]
+        if cleanHeard.count == 1 {
+            return !explicitStopWords.contains(cleanHeard)
+        }
+
+        let cleanSpoken = currentSpokenText.replacingOccurrences(of: "[\\s，。！？,.!?~～]", with: "", options: .regularExpression)
+        if !cleanSpoken.isEmpty && cleanSpoken.contains(cleanHeard) {
+            return true
+        }
+        return false
+    }
+
     private func resetSilenceTimer() {
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.05, repeats: false) { [weak self] _ in
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.95, repeats: false) { [weak self] _ in
             self?.finalizeCurrentUtterance()
         }
     }
@@ -234,24 +300,20 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
     private func finalizeCurrentUtterance() {
         guard isListening else { return }
         let finalText = lastTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        stopListeningInternal(emitFinalIfAny: false)
+        stopRecognitionOnly(emitFinalIfAny: false)
         if !finalText.isEmpty {
             emit(["type": "final", "text": finalText])
-        } else {
+        } else if !isSpeaking {
             emit(["type": "idle"])
         }
     }
 
-    private func stopListeningInternal(emitFinalIfAny: Bool) {
+    private func stopRecognitionOnly(emitFinalIfAny: Bool) {
         let captured = lastTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         silenceTimer?.invalidate()
         silenceTimer = nil
         isListening = false
 
-        if audioEngine.isRunning {
-            audioEngine.stop()
-        }
-        audioEngine.inputNode.removeTap(onBus: 0)
         recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()
@@ -277,16 +339,76 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
         return (normalized * 100).rounded() / 100
     }
 
-    // MARK: - Neural MP3 & Fast Local Speech Playback
+    // MARK: - Neural MP3 Playback via AVAudioPlayerNode (Hardware AEC-synced!)
+
+    private func decodeAudioToCanonicalBuffer(from fileURL: URL) throws -> AVAudioPCMBuffer {
+        let audioFile = try AVAudioFile(forReading: fileURL)
+        let srcFormat = audioFile.processingFormat
+        let estFrames = AVAudioFrameCount(max(4096, audioFile.length + 8192))
+        guard let sourceBuffer = AVAudioPCMBuffer(pcmFormat: srcFormat, frameCapacity: estFrames) else {
+            throw NSError(domain: "NativeVoiceCall", code: -10, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate PCM buffer"])
+        }
+        try audioFile.read(into: sourceBuffer)
+        guard sourceBuffer.frameLength > 0 else {
+            throw NSError(domain: "NativeVoiceCall", code: -11, userInfo: [NSLocalizedDescriptionKey: "Decoded audio is empty"])
+        }
+
+        // Fast zero-copy path when file format already matches 24kHz mono float32 PCM (edge-tts default)
+        if srcFormat.sampleRate == ttsPlaybackFormat.sampleRate,
+           srcFormat.channelCount == ttsPlaybackFormat.channelCount,
+           srcFormat.commonFormat == ttsPlaybackFormat.commonFormat,
+           srcFormat.isInterleaved == ttsPlaybackFormat.isInterleaved {
+            return sourceBuffer
+        }
+
+        guard let converter = AVAudioConverter(from: srcFormat, to: ttsPlaybackFormat) else {
+            throw NSError(domain: "NativeVoiceCall", code: -12, userInfo: [NSLocalizedDescriptionKey: "Failed to initialize AVAudioConverter"])
+        }
+        let ratio = ttsPlaybackFormat.sampleRate / max(1.0, srcFormat.sampleRate)
+        let outCapacity = AVAudioFrameCount(ceil(Double(sourceBuffer.frameLength) * ratio)) + 1024
+        guard let outBuffer = AVAudioPCMBuffer(pcmFormat: ttsPlaybackFormat, frameCapacity: outCapacity) else {
+            throw NSError(domain: "NativeVoiceCall", code: -13, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate converted PCM buffer"])
+        }
+
+        var consumed = false
+        var convError: NSError?
+        let convStatus = converter.convert(to: outBuffer, error: &convError) { _, outStatus in
+            if consumed {
+                outStatus.pointee = .endOfStream
+                return nil
+            }
+            consumed = true
+            outStatus.pointee = .haveData
+            return sourceBuffer
+        }
+        if convStatus == .error, let convError = convError {
+            throw convError
+        }
+        if let convError = convError {
+            throw convError
+        }
+        guard outBuffer.frameLength > 0 else {
+            throw NSError(domain: "NativeVoiceCall", code: -14, userInfo: [NSLocalizedDescriptionKey: "Converted audio is empty"])
+        }
+        return outBuffer
+    }
 
     private func speakUrl(urlString: String, token: String, fallbackText: String, fallbackLang: String, fallbackRate: Double) {
         guard callActive else { return }
-        stopListeningInternal(emitFinalIfAny: false)
         interruptPlayback(notify: false)
         configureCallAudioSession()
+        ensureAudioEngineRunning()
 
         currentSpeakToken = token
+        currentSpokenText = fallbackText
         isSpeaking = true
+        speakStartedAt = CACurrentMediaTime()
+
+        // Keep recognition alive in full-duplex mode so the user can interrupt by just speaking,
+        // without wiping any in-progress user speech at clause boundaries.
+        if !isMuted && (!isListening || lastTranscript.isEmpty) {
+            startRecognitionSession(localeId: currentLocaleId)
+        }
 
         guard let url = URL(string: urlString) else {
             if !fallbackText.isEmpty {
@@ -297,26 +419,87 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
             return
         }
 
-        let task = URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
+        fetchAndPlayTts(
+            url: url,
+            token: token,
+            fallbackText: fallbackText,
+            fallbackLang: fallbackLang,
+            fallbackRate: fallbackRate,
+            attempt: 1
+        )
+    }
+
+    private func fetchAndPlayTts(
+        url: URL,
+        token: String,
+        fallbackText: String,
+        fallbackLang: String,
+        fallbackRate: Double,
+        attempt: Int
+    ) {
+        guard callActive, currentSpeakToken == token else { return }
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 9.0)
+        req.httpMethod = "GET"
+
+        let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self = self, self.callActive, self.currentSpeakToken == token else { return }
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+
+                // Empty/punctuation-only clause -> skip silently, never switch to Apple local voice!
+                if status == 400 || status == 204 {
+                    self.finishSpeaking(token: token)
+                    return
+                }
+
                 if error == nil, status == 200, let audioData = data, !audioData.isEmpty {
+                    let tempURL = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("bht-tts-\(UUID().uuidString).mp3")
                     do {
-                        let player = try AVAudioPlayer(data: audioData)
-                        player.delegate = self
-                        player.isMeteringEnabled = true
-                        player.volume = 1.0
-                        player.prepareToPlay()
-                        self.audioPlayer = player
+                        try audioData.write(to: tempURL, options: .atomic)
+                        let pcmBuffer = try self.decodeAudioToCanonicalBuffer(from: tempURL)
+                        try? FileManager.default.removeItem(at: tempURL)
+                        self.cleanupTempAudio()
+
+                        self.ensureAudioEngineRunning()
+                        guard self.audioEngine.isRunning else {
+                            throw NSError(domain: "NativeVoiceCall", code: -15, userInfo: [NSLocalizedDescriptionKey: "AudioEngine not running"])
+                        }
+                        self.playerNode.stop()
+                        self.playerNode.volume = 1.0
                         self.emit(["type": "speakStart", "token": token])
-                        player.play()
-                        self.startSpeakMetering()
+                        self.speakStartedAt = CACurrentMediaTime()
+                        self.startSpeakPulse()
+
+                        self.playerNode.scheduleBuffer(pcmBuffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                            DispatchQueue.main.async {
+                                guard let self = self, self.currentSpeakToken == token else { return }
+                                self.finishSpeaking(token: token)
+                            }
+                        }
+                        self.playerNode.play()
                         return
                     } catch {
-                        // Fall through to local voice fallback
+                        try? FileManager.default.removeItem(at: tempURL)
                     }
                 }
+
+                // Retry once automatically before ever falling back to local voice (prevents mid-call timbre flips!)
+                if attempt < 2 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                        self?.fetchAndPlayTts(
+                            url: url,
+                            token: token,
+                            fallbackText: fallbackText,
+                            fallbackLang: fallbackLang,
+                            fallbackRate: fallbackRate,
+                            attempt: attempt + 1
+                        )
+                    }
+                    return
+                }
+
                 if !fallbackText.isEmpty {
                     self.speakLocal(text: fallbackText, token: token, lang: fallbackLang, rate: fallbackRate)
                 } else {
@@ -330,7 +513,6 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
 
     private func speakLocal(text: String, token: String, lang: String, rate: Double) {
         guard callActive else { return }
-        stopListeningInternal(emitFinalIfAny: false)
         interruptPlayback(notify: false)
         configureCallAudioSession()
 
@@ -341,15 +523,30 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
         }
 
         currentSpeakToken = token
+        currentSpokenText = clean
         isSpeaking = true
+        speakStartedAt = CACurrentMediaTime()
+
+        if !isMuted && (!isListening || lastTranscript.isEmpty) {
+            startRecognitionSession(localeId: currentLocaleId)
+        }
 
         let utterance = AVSpeechUtterance(string: clean)
-        // Prefer enhanced / premium iOS voice matching requested language
-        let prefix2 = String(lang.lowercased().prefix(2))
-        let matchingVoices = AVSpeechSynthesisVoice.speechVoices().filter {
-            $0.language.lowercased().hasPrefix(prefix2)
+        let targetLang = lang.lowercased()
+        let allVoices = AVSpeechSynthesisVoice.speechVoices()
+        let exactMatches = allVoices.filter { $0.language.lowercased() == targetLang }
+        let candidates = !exactMatches.isEmpty
+            ? exactMatches
+            : allVoices.filter { $0.language.lowercased().hasPrefix(String(targetLang.prefix(2))) }
+
+        // Deterministic sort (highest quality first, then stable identifier) so local timbre never drifts
+        let sorted = candidates.sorted { a, b in
+            if a.quality.rawValue != b.quality.rawValue {
+                return a.quality.rawValue > b.quality.rawValue
+            }
+            return a.identifier < b.identifier
         }
-        if let best = matchingVoices.sorted(by: { $0.quality.rawValue > $1.quality.rawValue }).first {
+        if let best = sorted.first {
             utterance.voice = best
         } else {
             utterance.voice = AVSpeechSynthesisVoice(language: lang)
@@ -359,40 +556,35 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
         utterance.volume = 1.0
 
         emit(["type": "speakStart", "token": token])
+        startSpeakPulse()
         synthesizer.speak(utterance)
     }
 
-    private func startSpeakMetering() {
-        speakMeterTimer?.invalidate()
-        speakMeterTimer = Timer.scheduledTimer(withTimeInterval: 0.085, repeats: true) { [weak self] _ in
-            guard let self = self, let player = self.audioPlayer, player.isPlaying else { return }
-            player.updateMeters()
-            let db = player.averagePower(forChannel: 0) // -160 .. 0 dB
-            let norm = min(1.0, max(0.0, Double((db + 50.0) / 45.0)))
-            self.emit(["type": "aiLevel", "value": (norm * 100).rounded() / 100])
+    private func startSpeakPulse() {
+        speakPulseTimer?.invalidate()
+        var tick = 0
+        speakPulseTimer = Timer.scheduledTimer(withTimeInterval: 0.11, repeats: true) { [weak self] _ in
+            guard let self = self, self.isSpeaking else { return }
+            tick += 1
+            let wave = 0.35 + 0.45 * abs(sin(Double(tick) * 0.72))
+            self.emit(["type": "aiLevel", "value": (wave * 100).rounded() / 100])
+        }
+    }
+
+    private func cleanupTempAudio() {
+        if let url = activeTempAudioURL {
+            try? FileManager.default.removeItem(at: url)
+            activeTempAudioURL = nil
         }
     }
 
     private func finishSpeaking(token: String) {
-        speakMeterTimer?.invalidate()
-        speakMeterTimer = nil
-        audioPlayer = nil
+        speakPulseTimer?.invalidate()
+        speakPulseTimer = nil
+        cleanupTempAudio()
         isSpeaking = false
+        currentSpokenText = ""
         emit(["type": "speakEnd", "token": token])
-    }
-
-    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.finishSpeaking(token: self.currentSpeakToken)
-        }
-    }
-
-    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.finishSpeaking(token: self.currentSpeakToken)
-        }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
@@ -412,18 +604,19 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
     private func interruptPlayback(notify: Bool) {
         activeDownloadTask?.cancel()
         activeDownloadTask = nil
-        speakMeterTimer?.invalidate()
-        speakMeterTimer = nil
-        if let player = audioPlayer, player.isPlaying {
-            player.stop()
+        speakPulseTimer?.invalidate()
+        speakPulseTimer = nil
+        if playerNode.isPlaying {
+            playerNode.stop()
         }
-        audioPlayer = nil
+        cleanupTempAudio()
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
         let wasSpeaking = isSpeaking
         isSpeaking = false
         currentSpeakToken = ""
+        currentSpokenText = ""
         if notify && wasSpeaking {
             emit(["type": "interrupted"])
         }
@@ -431,8 +624,13 @@ final class NativeVoiceCallManager: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
 
     private func endCall() {
         callActive = false
-        stopListeningInternal(emitFinalIfAny: false)
+        stopRecognitionOnly(emitFinalIfAny: false)
         interruptPlayback(notify: false)
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        engineConfigured = false
         restorePlaybackAudioSession()
         emit(["type": "ended"])
     }

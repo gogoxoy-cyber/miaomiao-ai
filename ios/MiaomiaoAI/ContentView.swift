@@ -4,11 +4,37 @@ import UIKit
 import Photos
 
 struct ContentView: UIViewRepresentable {
+    final class ContainerView: UIView {
+        let cameraHostView = UIView()
+        let webView: WKWebView
+
+        init(webView: WKWebView) {
+            self.webView = webView
+            super.init(frame: .zero)
+            backgroundColor = UIColor(red: 1.0, green: 0.969, blue: 0.961, alpha: 1.0)
+            cameraHostView.backgroundColor = .black
+            cameraHostView.isHidden = true
+            addSubview(cameraHostView)
+            addSubview(webView)
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            cameraHostView.frame = bounds
+            webView.frame = bounds
+            NativeCameraManager.shared.updatePreviewFrame(cameraHostView.bounds)
+        }
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> ContainerView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.allowsAirPlayForMediaPlayback = true
@@ -17,6 +43,7 @@ struct ContentView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "appleHealth")
         config.userContentController.add(context.coordinator, name: "saveMedia")
         config.userContentController.add(context.coordinator, name: "voiceCall")
+        config.userContentController.add(context.coordinator, name: "nativeCamera")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.uiDelegate = context.coordinator
@@ -27,6 +54,9 @@ struct ContentView: UIViewRepresentable {
         webView.backgroundColor = cream
         webView.scrollView.backgroundColor = cream
         context.coordinator.webView = webView
+
+        let container = ContainerView(webView: webView)
+        NativeCameraManager.shared.attach(previewHostView: container.cameraHostView, webView: webView)
 
         if let webDistURL = resolveWebDistRoot() {
             LocalWebServer.shared.start(rootURL: webDistURL, preferredPort: 43127) { baseURL in
@@ -47,10 +77,10 @@ struct ContentView: UIViewRepresentable {
             """
             webView.loadHTMLString(fallbackHTML, baseURL: nil)
         }
-        return webView
+        return container
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: ContainerView, context: Context) {}
 
     private func resolveWebDistRoot() -> URL? {
         if let bundleIndex = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "WebDist") {
@@ -86,6 +116,11 @@ struct ContentView: UIViewRepresentable {
 
             if message.name == "voiceCall" {
                 NativeVoiceCallManager.shared.handleMessage(message.body, webView: self.webView)
+                return
+            }
+
+            if message.name == "nativeCamera" {
+                NativeCameraManager.shared.handleMessage(message.body, webView: self.webView)
             }
         }
 
