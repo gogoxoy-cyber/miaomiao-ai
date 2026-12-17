@@ -22,6 +22,20 @@ body {
   min-height: 100dvh;
 }
 
+/* Native iOS AVCaptureSession camera preview sits directly behind transparent WKWebView */
+html.native-camera-active,
+html.native-camera-active body,
+html.native-camera-active #root,
+html.native-camera-active #root > div {
+  background: transparent !important;
+  background-image: none !important;
+}
+
+html.native-camera-active main,
+html.native-camera-active nav {
+  visibility: hidden !important;
+}
+
 .soft-card {
   background: #ffffff;
   border-radius: 22px;
