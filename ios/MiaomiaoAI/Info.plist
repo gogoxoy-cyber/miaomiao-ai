@@ -58,6 +58,8 @@
   <true/>
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>用于在手机本地快速加载贝和团界面资源，无需消耗流量即可流畅打开应用</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoads</key>

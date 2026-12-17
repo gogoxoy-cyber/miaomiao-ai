@@ -35,6 +35,8 @@ struct ContentView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> ContainerView {
+        let webDistURL = resolveWebDistRoot()
+
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.allowsAirPlayForMediaPlayback = true
@@ -45,6 +47,11 @@ struct ContentView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "voiceCall")
         config.userContentController.add(context.coordinator, name: "nativeCamera")
 
+        if let webDistURL = webDistURL {
+            let schemeHandler = LocalBundleSchemeHandler(rootURL: webDistURL)
+            config.setURLSchemeHandler(schemeHandler, forURLScheme: LocalBundleSchemeHandler.scheme)
+        }
+
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.uiDelegate = context.coordinator
         webView.navigationDelegate = context.coordinator
@@ -54,16 +61,13 @@ struct ContentView: UIViewRepresentable {
         webView.backgroundColor = cream
         webView.scrollView.backgroundColor = cream
         context.coordinator.webView = webView
+        context.coordinator.webDistURL = webDistURL
 
         let container = ContainerView(webView: webView)
         NativeCameraManager.shared.attach(previewHostView: container.cameraHostView, webView: webView)
 
-        if let webDistURL = resolveWebDistRoot() {
-            LocalWebServer.shared.start(rootURL: webDistURL, preferredPort: 43127) { baseURL in
-                let entryURL = baseURL.appendingPathComponent("index.html")
-                context.coordinator.currentEntryURL = entryURL
-                webView.load(URLRequest(url: entryURL))
-            }
+        if webDistURL != nil {
+            context.coordinator.startInitialLoad()
         } else {
             let fallbackHTML = """
             <!doctype html><html lang="zh-CN"><meta charset="utf-8">
@@ -95,7 +99,79 @@ struct ContentView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate {
         weak var webView: WKWebView?
+        var webDistURL: URL?
         var currentEntryURL: URL?
+        var usingOfflineScheme: Bool = false
+        private var localRestartAttempted: Bool = false
+        private var loadWatchdog: DispatchWorkItem?
+
+        func startInitialLoad() {
+            guard let webDistURL = webDistURL else { return }
+            localRestartAttempted = false
+            usingOfflineScheme = false
+            LocalWebServer.shared.start(rootURL: webDistURL, preferredPort: 43127, timeout: 1.5) { [weak self] baseURL in
+                guard let self = self else { return }
+                if let baseURL = baseURL {
+                    self.loadLocalServerEntry(baseURL: baseURL)
+                } else {
+                    self.switchToOfflineScheme()
+                }
+            }
+        }
+
+        private func loadLocalServerEntry(baseURL: URL) {
+            guard let webView = webView else { return }
+            let entryURL = baseURL.appendingPathComponent("index.html")
+            currentEntryURL = entryURL
+            usingOfflineScheme = false
+            scheduleLoadWatchdog(seconds: 2.0)
+            let req = URLRequest(url: entryURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2.5)
+            webView.load(req)
+        }
+
+        private func switchToOfflineScheme() {
+            cancelLoadWatchdog()
+            guard let webView = webView else { return }
+            usingOfflineScheme = true
+            let offlineURL = LocalBundleSchemeHandler.entryURL
+            currentEntryURL = offlineURL
+            webView.stopLoading()
+            webView.load(URLRequest(url: offlineURL))
+        }
+
+        private func scheduleLoadWatchdog(seconds: TimeInterval) {
+            cancelLoadWatchdog()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.usingOfflineScheme else { return }
+                // If loopback hangs (e.g., iPhone VPN/proxy blackholing 127.0.0.1), switch immediately to in-memory bundle scheme
+                self.switchToOfflineScheme()
+            }
+            loadWatchdog = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
+        }
+
+        private func cancelLoadWatchdog() {
+            loadWatchdog?.cancel()
+            loadWatchdog = nil
+        }
+
+        private func recoverFromLocalLoadError() {
+            cancelLoadWatchdog()
+            if !localRestartAttempted {
+                localRestartAttempted = true
+                LocalWebServer.shared.restart(preferredPort: 43127, timeout: 1.5) { [weak self] freshBaseURL in
+                    guard let self = self else { return }
+                    if let freshBaseURL = freshBaseURL {
+                        self.loadLocalServerEntry(baseURL: freshBaseURL)
+                    } else {
+                        self.switchToOfflineScheme()
+                    }
+                }
+            } else {
+                // Local TCP loopback is blocked (e.g., VPN/HTTP proxy) -> seamless zero-network failover
+                switchToOfflineScheme()
+            }
+        }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.name == "appleHealth" {
@@ -136,7 +212,8 @@ struct ContentView: UIViewRepresentable {
                 return
             }
 
-            if rawPath.hasPrefix("http://") || rawPath.hasPrefix("https://"),
+            if (rawPath.hasPrefix("http://") || rawPath.hasPrefix("https://")),
+               !rawPath.hasPrefix("http://127.0.0.1"),
                let remoteURL = URL(string: rawPath) {
                 notifySaveMedia(ok: true, message: "正在下载高清真人视频到相册，请稍候...")
                 let task = URLSession.shared.downloadTask(with: remoteURL) { tempLocation, response, error in
@@ -170,7 +247,12 @@ struct ContentView: UIViewRepresentable {
                 return
             }
 
-            let cleaned = rawPath
+            var cleaned = rawPath
+            if let parsed = URL(string: rawPath),
+               (parsed.scheme == LocalBundleSchemeHandler.scheme || parsed.host == "127.0.0.1") {
+                cleaned = parsed.path
+            }
+            cleaned = cleaned
                 .replacingOccurrences(of: "./", with: "")
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             guard let root = Bundle.main.resourceURL?.appendingPathComponent("WebDist", isDirectory: true) else {
@@ -252,32 +334,63 @@ struct ContentView: UIViewRepresentable {
             webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('saveMediaResult', { detail: \(json) }))")
         }
 
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            cancelLoadWatchdog()
+        }
+
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            showError(error, in: webView)
+            handleNavigationError(error, in: webView)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            LocalWebServer.shared.ensureRunning()
+            handleNavigationError(error, in: webView)
+        }
+
+        private func handleNavigationError(_ error: Error, in webView: WKWebView) {
+            let nsErr = error as NSError
+            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+            if nsErr.domain == "WebKitErrorDomain" && nsErr.code == 102 { return }
+
+            let failedURLString = (nsErr.userInfo[NSURLErrorFailingURLStringErrorKey] as? String) ?? ""
+            let isLocalServerFailure = failedURLString.isEmpty
+                || failedURLString.hasPrefix("http://127.0.0.1")
+                || failedURLString.hasPrefix("http://localhost")
+
+            if !usingOfflineScheme && isLocalServerFailure {
+                recoverFromLocalLoadError()
+                return
+            }
+
+            if !isLocalServerFailure && !failedURLString.hasPrefix("\(LocalBundleSchemeHandler.scheme)://") {
+                return
+            }
+
             showError(error, in: webView)
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            LocalWebServer.shared.ensureRunning()
-            if let entry = currentEntryURL {
-                webView.load(URLRequest(url: entry))
-            } else {
-                webView.reload()
+            cancelLoadWatchdog()
+            if usingOfflineScheme {
+                webView.load(URLRequest(url: LocalBundleSchemeHandler.entryURL))
+                return
+            }
+            localRestartAttempted = false
+            LocalWebServer.shared.restart(preferredPort: 43127, timeout: 1.5) { [weak self] freshBaseURL in
+                guard let self = self else { return }
+                if let freshBaseURL = freshBaseURL {
+                    self.loadLocalServerEntry(baseURL: freshBaseURL)
+                } else {
+                    self.switchToOfflineScheme()
+                }
             }
         }
 
         private func showError(_ error: Error, in webView: WKWebView) {
-            let nsErr = error as NSError
-            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
             let escaped = error.localizedDescription
                 .replacingOccurrences(of: "&", with: "&amp;")
                 .replacingOccurrences(of: "<", with: "&lt;")
                 .replacingOccurrences(of: ">", with: "&gt;")
-            let retryHref = currentEntryURL?.absoluteString ?? ""
+            let retryHref = LocalBundleSchemeHandler.entryURL.absoluteString
             let html = """
             <!doctype html><html lang="zh-CN"><meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1">
