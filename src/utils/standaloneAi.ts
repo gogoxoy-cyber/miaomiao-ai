@@ -1031,13 +1031,23 @@ export const SPEECH_RATE_OPTIONS = [
   { label: '极速 1.3x', edgeRate: '+30%', iosRate: 0.62 },
 ] as const;
 
-export function buildTtsUrl(text: string, voiceId: string, edgeRate = '+6%'): string {
+export function sanitizeTtsClause(text: string): string {
   const clean = String(text || '')
     .replace(/https?:\/\/\S+/g, '')
+    .replace(/\[\[ACTIONS\]\][\s\S]*?(\[\[\/ACTIONS\]\]|$)/g, '')
     .replace(/[*#`~>_|\[\]]+/g, '')
+    .replace(/[\u{10000}-\u{10FFFF}\u2600-\u27BF\uFE0E\uFE0F]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 320);
+  if (!/[\u4e00-\u9fffA-Za-z0-9]/.test(clean)) {
+    return '';
+  }
+  return clean;
+}
+
+export function buildTtsUrl(text: string, voiceId: string, edgeRate = '+6%'): string {
+  const clean = sanitizeTtsClause(text);
   return `${TTS_ENDPOINT}?voice=${encodeURIComponent(voiceId)}&rate=${encodeURIComponent(edgeRate)}&text=${encodeURIComponent(clean)}`;
 }
 
@@ -1081,7 +1091,11 @@ export async function streamVoiceCallAi(params: {
     ? `\n\n【刚刚实时联网搜索到的最新资料，请直接用口语准确告知用户，不要说无法联网】\n${liveSearch.contextText}`
     : '';
 
-  const systemPrompt = `你正在和主人「${params.userName}」进行实时${params.cameraFrameDataUrl ? '视频电话（你能直接看到对方摄像头当前画面！）' : '语音电话'}，你的名字是「${params.petName}」。当前时间：${formatLocalDateTime()}。
+  const systemPrompt = `你正在和主人「${params.userName}」进行实时${
+    params.cameraFrameDataUrl
+      ? '视频电话！系统已经把主人 iPhone 摄像头的实时画面作为图片附在最后一条消息里——你现在确实亲眼看到了主人的实时画面！请直接、自然、具体地描述和回应你看到的画面内容，绝对不要说「我看不到实时画面」「我无法访问摄像头」或「我只能看静态图片」'
+      : '语音电话'
+  }，你的名字是「${params.petName}」。当前时间：${formatLocalDateTime()}。
 角色风格：${persona.promptStyle}
 核心约束：
 1. 你输出的话会被立刻转成真人语音念出来，所以**绝对不要输出 Markdown 符号（如 **、#、- 列表）、URL 网址或长篇大论**，像真人在电话里自然交流一样说话。
@@ -1162,27 +1176,41 @@ ${memSummary || '暂无'}${webBlock}`;
       const pending = fullRaw.slice(spokenCursor, safeEnd);
 
       if (forceAll) {
-        const tail = pending.trim();
+        const tail = sanitizeTtsClause(pending);
+        spokenCursor = safeEnd;
         if (tail) {
-          spokenCursor = safeEnd;
           params.onSpeakableClause?.(tail);
         }
         return;
       }
 
-      // First clause emits aggressively on comma/period once >= 8 chars so voice starts in ~0.9s!
-      const minLen = firstClauseEmitted ? 16 : 8;
-      const punctRe = firstClauseEmitted ? /[。！？!?；;\n]/ : /[，,。！？!?；;\n]/;
-      if (pending.length >= minLen) {
-        const match = punctRe.exec(pending.slice(minLen - 2));
-        if (match) {
-          const cutIdx = minLen - 2 + match.index + 1;
-          const clause = pending.slice(0, cutIdx).trim();
-          if (clause) {
-            spokenCursor += cutIdx;
-            firstClauseEmitted = true;
-            params.onSpeakableClause?.(clause);
-          }
+      // Natural sentence-level chunking: avoids choppy prosody and slashes TTS round-trips
+      // (First sentence starts fast on sentence break >= 12 chars or comma >= 22 chars;
+      //  subsequent sentences split cleanly on sentence break >= 26 chars or comma >= 48 chars.)
+      const sentenceMin = firstClauseEmitted ? 26 : 12;
+      const commaMin = firstClauseEmitted ? 48 : 22;
+
+      let cutIdx = -1;
+      if (pending.length >= sentenceMin) {
+        const mEnd = /[。！？!?\n]/.exec(pending.slice(sentenceMin - 2));
+        if (mEnd) {
+          cutIdx = sentenceMin - 2 + mEnd.index + 1;
+        }
+      }
+      if (cutIdx < 0 && pending.length >= commaMin) {
+        const mComma = /[，,；;]/.exec(pending.slice(commaMin - 2));
+        if (mComma) {
+          cutIdx = commaMin - 2 + mComma.index + 1;
+        }
+      }
+
+      if (cutIdx > 0) {
+        const rawSlice = pending.slice(0, cutIdx);
+        spokenCursor += cutIdx;
+        const clause = sanitizeTtsClause(rawSlice);
+        if (clause) {
+          firstClauseEmitted = true;
+          params.onSpeakableClause?.(clause);
         }
       }
     };
@@ -1310,9 +1338,14 @@ ${memSummary || '暂无'}${webBlock}`;
         webSources: [] as WebSearchSource[],
       };
     }
-    // Non-streaming fallback
+    // Non-streaming fallback (PRESERVE live camera frame!)
+    const fallbackMessages = params.messages.map((m, idx) =>
+      idx === params.messages.length - 1 && m.role === 'user' && params.cameraFrameDataUrl
+        ? { ...m, images: [params.cameraFrameDataUrl] }
+        : m
+    );
     const fallback = await sendChatSmart({
-      messages: params.messages,
+      messages: fallbackMessages,
       aiConfig: params.aiConfig,
       memories: params.memories,
       petName: params.petName,
