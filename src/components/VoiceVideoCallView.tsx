@@ -16,13 +16,13 @@ import {
   Volume2,
   Wallet,
   X,
-  Zap,
 } from 'lucide-react';
 import { AiConfig, LedgerCategory, MealType, MemoryCategory, MemoryItem, TodoPriority, TodoTag } from '../types';
 import {
   buildTtsUrl,
   CALL_PERSONAS,
   CallPersonaId,
+  sanitizeTtsClause,
   SPEECH_RATE_OPTIONS,
   streamVoiceCallAi,
   VOICE_PRESETS,
@@ -101,7 +101,8 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
 
   // Live call state
   const [videoOn, setVideoOn] = useState<boolean>(initialVideo);
-  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('environment');
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [nativeCameraReady, setNativeCameraReady] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
   const [phase, setPhase] = useState<CallPhase>('connecting');
   const [elapsedSec, setElapsedSec] = useState<number>(0);
@@ -173,7 +174,12 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const getNativeBridge = () => (window as any)?.webkit?.messageHandlers?.voiceCall;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const getNativeCameraBridge = () => (window as any)?.webkit?.messageHandlers?.nativeCamera;
   const hasNativeBridge = Boolean(getNativeBridge());
+  const hasNativeCamera = Boolean(getNativeCameraBridge());
+
+  const pendingFrameResolversRef = useRef<Map<string, (dataUrl: string | null) => void>>(new Map());
 
   const currentVoice = VOICE_PRESETS.find((v) => v.id === voiceId) || VOICE_PRESETS[0];
   const currentPersona = CALL_PERSONAS.find((p) => p.id === personaId) || CALL_PERSONAS[0];
@@ -185,10 +191,28 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
     return () => clearInterval(id);
   }, []);
 
-  // Capture crisp JPEG frame from live camera when video is ON
-  const captureCameraFrame = useCallback((): string | null => {
+  // Capture crisp JPEG frame from either iOS Native AVCaptureSession OR web <video>
+  const captureCameraFrameAsync = useCallback(async (): Promise<string | null> => {
+    if (!videoOnRef.current) return null;
+
+    const camBridge = getNativeCameraBridge();
+    if (camBridge) {
+      return new Promise<string | null>((resolve) => {
+        const reqId = `frm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const timer = setTimeout(() => {
+          pendingFrameResolversRef.current.delete(reqId);
+          resolve(null);
+        }, 1400);
+        pendingFrameResolversRef.current.set(reqId, (url) => {
+          clearTimeout(timer);
+          resolve(url);
+        });
+        camBridge.postMessage({ action: 'captureFrame', requestId: reqId });
+      });
+    }
+
     const vid = videoElRef.current;
-    if (!videoOnRef.current || !vid || vid.readyState < 2 || vid.videoWidth === 0) return null;
+    if (!vid || vid.readyState < 2 || vid.videoWidth === 0) return null;
     const maxSide = 768;
     const scale = Math.min(1, maxSide / Math.max(vid.videoWidth, vid.videoHeight));
     const w = Math.max(1, Math.round(vid.videoWidth * scale));
@@ -206,10 +230,42 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
     }
   }, []);
 
-  // Manage live iPhone camera stream when videoOn / facingMode changes
+  // Listen to native iOS AVCaptureSession camera events (`nativeCameraEvent`)
+  useEffect(() => {
+    const onNativeCamEvent = (ev: Event) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const d = (ev as CustomEvent).detail as any;
+      if (!d) return;
+      if (d.type === 'cameraReady') {
+        setNativeCameraReady(true);
+        setCameraError(null);
+      } else if (d.type === 'cameraStopped') {
+        setNativeCameraReady(false);
+      } else if (d.type === 'cameraError') {
+        setNativeCameraReady(false);
+        setCameraError(String(d.message || '摄像头开启失败'));
+      } else if (d.type === 'cameraFrame' && d.requestId) {
+        const resolver = pendingFrameResolversRef.current.get(String(d.requestId));
+        if (resolver) {
+          pendingFrameResolversRef.current.delete(String(d.requestId));
+          resolver(d.ok && typeof d.dataUrl === 'string' ? d.dataUrl : null);
+        }
+      }
+    };
+    window.addEventListener('nativeCameraEvent', onNativeCamEvent);
+    return () => {
+      window.removeEventListener('nativeCameraEvent', onNativeCamEvent);
+      document.documentElement.classList.remove('native-camera-active');
+      getNativeCameraBridge()?.postMessage({ action: 'stopCamera' });
+    };
+  }, []);
+
+  // Manage live camera stream (Native Swift AVCaptureSession on iOS; getUserMedia on desktop web)
   useEffect(() => {
     let cancelled = false;
-    const stopStream = () => {
+    const camBridge = getNativeCameraBridge();
+
+    const stopWebStream = () => {
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
@@ -219,14 +275,35 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
       }
     };
 
+    if (camBridge) {
+      stopWebStream();
+      if (!videoOn) {
+        document.documentElement.classList.remove('native-camera-active');
+        setNativeCameraReady(false);
+        setCameraError(null);
+        camBridge.postMessage({ action: 'stopCamera' });
+        return;
+      }
+      document.documentElement.classList.add('native-camera-active');
+      setCameraError(null);
+      camBridge.postMessage({ action: 'startCamera', facing: facingMode });
+      return () => {
+        if (callClosedRef.current) {
+          document.documentElement.classList.remove('native-camera-active');
+          camBridge.postMessage({ action: 'stopCamera' });
+        }
+      };
+    }
+
+    // Desktop/web browser fallback
     if (!videoOn) {
-      stopStream();
+      stopWebStream();
       setCameraError(null);
       return;
     }
 
     const startCam = async () => {
-      stopStream();
+      stopWebStream();
       setCameraError(null);
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -256,7 +333,7 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
     startCam();
     return () => {
       cancelled = true;
-      stopStream();
+      stopWebStream();
     };
   }, [videoOn, facingMode]);
 
@@ -377,7 +454,7 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
   const enqueueClause = useCallback(
     (clauseText: string) => {
       if (callClosedRef.current) return;
-      const clean = clauseText.trim();
+      const clean = sanitizeTtsClause(clauseText);
       if (!clean) return;
       speechQueueRef.current.push({
         text: clean,
@@ -435,17 +512,17 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
 
       const now = new Date();
       const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      const frameUrl = captureCameraFrame();
+      const frameUrl = await captureCameraFrameAsync();
 
       setUserSubtitle(clean);
       setAiSubtitle(
         frameUrl
-          ? '正在观察画面并组织回复...'
+          ? '👁️ 已看到你的画面，正在组织回复...'
           : webSearchRef.current
           ? '正在极速思考 / 联网查询...'
           : '正在极速思考...'
       );
-      setActionBadges([]);
+      setActionBadges(frameUrl ? ['👁️ 已将实时镜头画面发给 AI'] : []);
       setPhase('thinking');
 
       turnsRef.current = [
@@ -524,7 +601,9 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
         if (Array.isArray(result.webSources) && result.webSources.length > 0) {
           badges.push(`🌐 已实时联网查阅 ${result.webSources.length} 条资料`);
         }
-        if (badges.length > 0) setActionBadges(badges);
+        if (badges.length > 0) {
+          setActionBadges(frameUrl ? ['👁️ 已看实时画面', ...badges] : badges);
+        }
 
         // If nothing was queued to speak (e.g. empty reply), resume listening immediately
         if (!isPlayingQueueRef.current && speechQueueRef.current.length === 0) {
@@ -542,7 +621,7 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
     [
       aiConfig,
       beginListening,
-      captureCameraFrame,
+      captureCameraFrameAsync,
       enqueueClause,
       interruptNow,
       memories,
@@ -585,6 +664,21 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
           break;
         case 'aiLevel':
           setAiLevel(Number(d.value) || 0);
+          break;
+        case 'autoInterrupt':
+          // User started speaking while AI was talking -> immediately cancel AI stream & TTS queue, keep listening!
+          abortAiRef.current?.abort();
+          abortAiRef.current = null;
+          speechQueueRef.current = [];
+          isPlayingQueueRef.current = false;
+          aiStreamDoneRef.current = true;
+          activeSpeakTokenRef.current = '';
+          setAiLevel(0);
+          setPhase('listening');
+          if (typeof d.text === 'string' && d.text.trim()) {
+            setUserSubtitle(d.text.trim());
+          }
+          setAiSubtitle('（已自动停声，正在听你说...）');
           break;
         case 'partial':
           if (typeof d.text === 'string' && d.text.trim()) {
@@ -661,6 +755,8 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
   const handleHangUp = () => {
     callClosedRef.current = true;
     interruptNow(false);
+    document.documentElement.classList.remove('native-camera-active');
+    getNativeCameraBridge()?.postMessage({ action: 'stopCamera' });
     const b = getNativeBridge();
     if (b) b.postMessage({ action: 'endCall' });
     if (turnsRef.current.length > 0) {
@@ -705,6 +801,9 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
   const handlePreviewVoice = (presetId: string, sampleText: string, lang: string) => {
     setVoiceId(presetId);
     voiceIdRef.current = presetId;
+    // Selecting any of the 12 Neural voices explicitly guarantees Neural HD mode stays active
+    setFastLocalVoice(false);
+    fastLocalRef.current = false;
     const b = getNativeBridge();
     const rateOpt = SPEECH_RATE_OPTIONS[rateIdx] || SPEECH_RATE_OPTIONS[1];
     interruptNow(false);
@@ -751,26 +850,38 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
       : phase === 'thinking'
       ? '极速思考中...'
       : phase === 'speaking'
-      ? `${currentVoice.name}正在回复 · 点光球可随时打断`
+      ? `${currentVoice.name}正在回复 · 你直接开口就能打断`
       : phase === 'muted'
       ? '麦克风已静音'
       : '请检查权限';
 
+  const usingNativeCamLayer = videoOn && hasNativeCamera;
+
   return (
-    <div className="fixed inset-0 z-[65] bg-[#120F21] text-white flex justify-center overflow-hidden select-none">
+    <div
+      className={`fixed inset-0 z-[65] ${
+        usingNativeCamLayer ? 'bg-transparent' : 'bg-[#120F21]'
+      } text-white flex justify-center overflow-hidden select-none`}
+    >
       <div className="w-full max-w-md h-dvh relative flex flex-col justify-between overflow-hidden">
-        {/* Background: Either Full-Screen Live Camera (Video Call) or Cosmic Sakura Aurora (Voice Call) */}
+        {/* Background: Native AVCaptureVideoPreviewLayer (transparent) OR Web <video> OR Cosmic Sakura Aurora */}
         {videoOn ? (
-          <div className="absolute inset-0 bg-black">
-            <video
-              ref={videoElRef}
-              autoPlay
-              playsInline
-              muted
-              className={`w-full h-full object-cover ${facingMode === 'user' ? '-scale-x-100' : ''}`}
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-transparent to-black/80 pointer-events-none" />
-          </div>
+          usingNativeCamLayer ? (
+            <div className="absolute inset-0 pointer-events-none">
+              <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-transparent to-black/80" />
+            </div>
+          ) : (
+            <div className="absolute inset-0 bg-black">
+              <video
+                ref={videoElRef}
+                autoPlay
+                playsInline
+                muted
+                className={`w-full h-full object-cover ${facingMode === 'user' ? '-scale-x-100' : ''}`}
+              />
+              <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-transparent to-black/80 pointer-events-none" />
+            </div>
+          )
         ) : (
           <div className="absolute inset-0 bg-gradient-to-b from-[#16112B] via-[#26163B] to-[#11172B]">
             <div
@@ -834,23 +945,29 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
 
         {/* Video Camera Floating Controls */}
         {videoOn && (
-          <div className="relative z-10 px-4 pt-2 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
-              className="px-3 py-1.5 rounded-full bg-black/45 backdrop-blur-md border border-white/20 text-xs font-semibold flex items-center gap-1.5"
-            >
-              <SwitchCamera className="w-4 h-4" />
-              {facingMode === 'environment' ? '后置镜头' : '前置镜头'}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleUserUtterance('帮我仔细看看当前镜头里的画面，告诉我这是什么并给点建议')}
-              className="px-3 py-1.5 rounded-full bg-gradient-to-r from-[#FF7E97] to-[#8B6CE8] text-xs font-bold flex items-center gap-1 shadow-md"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              看当前画面
-            </button>
+          <div className="relative z-10 px-4 pt-2 flex items-center justify-between gap-2">
+            <span className="px-2.5 py-1 rounded-full bg-black/45 backdrop-blur-md border border-emerald-300/40 text-[10px] font-bold text-emerald-200 flex items-center gap-1">
+              <span className={`w-2 h-2 rounded-full ${nativeCameraReady || !hasNativeCamera ? 'bg-emerald-400 animate-pulse' : 'bg-amber-300'}`} />
+              {nativeCameraReady || !hasNativeCamera ? '👁️ 画面已连接 · AI 可见' : '正在打开原生镜头...'}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
+                className="px-2.5 py-1.5 rounded-full bg-black/45 backdrop-blur-md border border-white/20 text-xs font-semibold flex items-center gap-1"
+              >
+                <SwitchCamera className="w-4 h-4" />
+                {facingMode === 'environment' ? '后置' : '前置'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleUserUtterance('帮我仔细看看当前镜头里的画面，告诉我你看到了什么')}
+                className="px-2.5 py-1.5 rounded-full bg-gradient-to-r from-[#FF7E97] to-[#8B6CE8] text-xs font-bold flex items-center gap-1 shadow-md"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                看画面
+              </button>
+            </div>
           </div>
         )}
 
@@ -1045,22 +1162,22 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
               <span className="text-[10px] text-rose-200 font-semibold">挂断</span>
             </button>
 
-            {/* Speed Mode Toggle (Neural HD vs Ultra-Fast Local) */}
+            {/* Voice & Persona Settings (replaces accidental fast-mode thumb toggle next to Hang Up) */}
             <button
               type="button"
-              onClick={() => setFastLocalVoice((v) => !v)}
+              onClick={() => setShowSettingsSheet(true)}
               className="flex flex-col items-center gap-1"
             >
               <span
                 className={`w-12 h-12 rounded-full flex items-center justify-center backdrop-blur-md border transition ${
-                  fastLocalVoice
-                    ? 'bg-amber-400 text-[#1A1528] border-amber-300'
+                  showSettingsSheet
+                    ? 'bg-white text-[#1A1528] border-white'
                     : 'bg-white/15 text-white border-white/20'
                 }`}
               >
-                <Zap className="w-5 h-5" />
+                <Volume2 className="w-5 h-5" />
               </span>
-              <span className="text-[10px] text-white/75">{fastLocalVoice ? '极速秒回' : '真人音色'}</span>
+              <span className="text-[10px] text-white/75">{currentVoice.name}</span>
             </button>
 
             {/* Keyboard Input Drawer */}
