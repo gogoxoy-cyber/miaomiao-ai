@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Award,
+  Bell,
   Calendar,
   CheckSquare,
   ChevronRight,
@@ -18,7 +19,13 @@ import {
 } from 'lucide-react';
 import { PROVIDER_OPTIONS } from '../data/initialState';
 import { AiConfig, AiProvider, DailyLog, LabExperiment, MemoryItem, ThemeKey, UserProfile } from '../types';
-import { getLocalDateStr, isNativeFileBundle, testAiConnection, triggerHaptic } from '../utils/standaloneAi';
+import {
+  getLocalDateStr,
+  isNativeFileBundle,
+  scheduleNativeDailyReminder,
+  testAiConnection,
+  triggerHaptic,
+} from '../utils/standaloneAi';
 
 interface ProfileViewProps {
   profile: UserProfile;
@@ -83,6 +90,40 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [draftPet, setDraftPet] = useState(profile.petName);
   const [testingAi, setTestingAi] = useState(false);
   const [testAiResult, setTestAiResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [bedtimeReminder, setBedtimeReminder] = useState(() => localStorage.getItem('mm_rem_bedtime') === '1');
+  const [afternoonReminder, setAfternoonReminder] = useState(() => localStorage.getItem('mm_rem_afternoon') === '1');
+
+  const toggleBedtimeReminder = () => {
+    const next = !bedtimeReminder;
+    setBedtimeReminder(next);
+    localStorage.setItem('mm_rem_bedtime', next ? '1' : '0');
+    triggerHaptic('light');
+    scheduleNativeDailyReminder(
+      'daily-bedtime-2230',
+      '贝和团 · 该准备早睡啦 🌙',
+      '22:30 啦！放下手机做 3 分钟肩颈放松，今晚睡个深度好觉~',
+      22,
+      30,
+      next
+    );
+    setInfoModal(next ? '已开启每晚 22:30 早睡系统提醒 🌙（首次开启请在系统弹窗点允许通知）' : '已关闭每晚早睡提醒');
+  };
+
+  const toggleAfternoonReminder = () => {
+    const next = !afternoonReminder;
+    setAfternoonReminder(next);
+    localStorage.setItem('mm_rem_afternoon', next ? '1' : '0');
+    triggerHaptic('light');
+    scheduleNativeDailyReminder(
+      'daily-hydration-1430',
+      '贝和团 · 下午喝水 & 咖啡控量提醒 💧',
+      '快到 15:00 啦，今天最后一杯咖啡记得收尾，顺便喝一杯温水哦~',
+      14,
+      30,
+      next
+    );
+    setInfoModal(next ? '已开启每日 14:30 喝水与咖啡控量系统提醒 💧' : '已关闭每日下午喝水提醒');
+  };
 
   useEffect(() => {
     setDraftConfig(aiConfig);
@@ -342,6 +383,38 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             }`}
           >
             {clickFxEnabled ? '已开启 ✨' : '已关闭'}
+          </span>
+        </button>
+        <button
+          onClick={toggleBedtimeReminder}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-xs text-[#4E3F45]"
+        >
+          <span className="flex items-center gap-2.5">
+            <Bell className="w-4 h-4 text-[#8B6CE8]" />
+            每晚 22:30 睡前早睡提醒
+          </span>
+          <span
+            className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+              bedtimeReminder ? 'bg-[#F1ECFF] text-[#7A5AF8]' : 'bg-gray-100 text-[#8E7F85]'
+            }`}
+          >
+            {bedtimeReminder ? '已开启 🌙' : '未开启'}
+          </span>
+        </button>
+        <button
+          onClick={toggleAfternoonReminder}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-xs text-[#4E3F45]"
+        >
+          <span className="flex items-center gap-2.5">
+            <Bell className="w-4 h-4 text-[#2E90D1]" />
+            每日 14:30 喝水 / 控咖啡提醒
+          </span>
+          <span
+            className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+              afternoonReminder ? 'bg-[#EAF6FF] text-[#2E90D1]' : 'bg-gray-100 text-[#8E7F85]'
+            }`}
+          >
+            {afternoonReminder ? '已开启 💧' : '未开启'}
           </span>
         </button>
         {[

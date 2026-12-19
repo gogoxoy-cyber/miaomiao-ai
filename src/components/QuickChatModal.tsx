@@ -12,6 +12,7 @@ import {
   MicOff,
   Phone,
   Salad,
+  Search,
   Send,
   Sparkles,
   Square,
@@ -29,8 +30,9 @@ function renderRichLines(content: string) {
   const lines = content.split('\n');
   return lines.map((line, lineIdx) => {
     const headingMatch = line.match(/^#{1,3}\s+(.+)$/);
-    const rawLine = headingMatch ? headingMatch[1] : line;
-    const parts = rawLine.split(/(\*\*[^*]+\*\*)/g);
+    const bulletMatch = !headingMatch ? line.match(/^\s*[-*•]\s+(.+)$/) : null;
+    const rawLine = headingMatch ? headingMatch[1] : bulletMatch ? bulletMatch[1] : line;
+    const parts = rawLine.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
     const nodes = parts.map((part, i) => {
       if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
         return (
@@ -39,12 +41,27 @@ function renderRichLines(content: string) {
           </strong>
         );
       }
+      if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+        return (
+          <code key={i} className="px-1 py-0.5 rounded bg-[#FFF2F5] text-[#D94B6A] font-mono text-[11px]">
+            {part.slice(1, -1)}
+          </code>
+        );
+      }
       return <React.Fragment key={i}>{part}</React.Fragment>;
     });
     if (headingMatch) {
       return (
         <div key={lineIdx} className="font-extrabold text-[#3A2E33] mt-1.5 mb-0.5">
           {nodes}
+        </div>
+      );
+    }
+    if (bulletMatch) {
+      return (
+        <div key={lineIdx} className="flex items-start gap-1.5 pl-0.5 my-0.5">
+          <span className="text-[#F45D7D] font-bold shrink-0">•</span>
+          <span className="flex-1">{nodes}</span>
         </div>
       );
     }
@@ -116,6 +133,7 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
   const [expandedSourcesMsgId, setExpandedSourcesMsgId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [sessionSearch, setSessionSearch] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -391,8 +409,27 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
                 <MessageSquarePlus className="w-3.5 h-3.5" /> 创建新聊天
               </button>
             </div>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#9A8990] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={sessionSearch}
+                onChange={(e) => setSessionSearch(e.target.value)}
+                placeholder="搜索历史对话关键词..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[#FFF8F6] border border-pink-100 text-[11px] focus:outline-none focus:border-[#FF7E97]"
+              />
+            </div>
             <div className="space-y-1.5">
-              {sessions.map((s) => {
+              {sessions
+                .filter((s) => {
+                  const q = sessionSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    s.title.toLowerCase().includes(q) ||
+                    s.messages.some((m) => m.content.toLowerCase().includes(q))
+                  );
+                })
+                .map((s) => {
                 const isActive = s.id === activeSession?.id;
                 const lastMsg = s.messages[s.messages.length - 1];
                 const preview = lastMsg

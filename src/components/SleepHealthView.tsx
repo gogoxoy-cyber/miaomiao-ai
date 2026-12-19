@@ -81,6 +81,8 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [syncBanner, setSyncBanner] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [selectedSleepId, setSelectedSleepId] = useState<string | null>(null);
+  const detailCardRef = useRef<HTMLDivElement>(null);
 
   const [bedTime, setBedTime] = useState('23:30');
   const [wakeTime, setWakeTime] = useState('07:20');
@@ -256,7 +258,8 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
     };
   }, []);
 
-  const latest = records[0];
+  const latest = (selectedSleepId ? records.find((r) => r.id === selectedSleepId) : null) || records[0];
+  const isInspectingPastNight = Boolean(latest && records[0] && latest.id !== records[0].id);
   const latestCalc = latest
     ? computeSleepScoreClient({
         inBedMinutes: latest.inBedMinutes,
@@ -710,9 +713,21 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
           )}
         </div>
 
-        {/* Today's Sleep Score Card (Exact 4-Stage + Score Breakdown) */}
+        {/* Selected/Latest Night's Sleep Score Card (Exact 4-Stage + Score Breakdown) */}
         {latest ? (
-          <div className="soft-card p-4 bg-gradient-to-br from-white via-[#FAF6FF] to-[#FFF2F7] space-y-3.5">
+          <div ref={detailCardRef} className="soft-card p-4 bg-gradient-to-br from-white via-[#FAF6FF] to-[#FFF2F7] space-y-3.5">
+            {isInspectingPastNight && (
+              <div className="flex items-center justify-between bg-[#F1ECFF] rounded-xl px-3 py-1.5 text-[11px] text-[#6B4CE6]">
+                <span>正在查看历史记录：{latest.date}</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedSleepId(null)}
+                  className="font-bold underline"
+                >
+                  回到最近一晚
+                </button>
+              </div>
+            )}
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-1 min-w-0">
                 <div className="flex items-center flex-wrap gap-1.5">
@@ -940,7 +955,12 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
 
         {/* Sleep History */}
         <div className="soft-card p-4 space-y-2.5">
-          <h3 className="text-sm font-bold text-[#3A2E33]">每日睡眠评分记录</h3>
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-[#3A2E33]">每日睡眠评分记录</h3>
+            {records.length > 1 && (
+              <span className="text-[10px] text-[#8E7F85]">点任意一晚查看四阶段详情</span>
+            )}
+          </div>
           {records.length === 0 ? (
             <p className="text-xs text-[#8E7F85] py-4 text-center">还没有睡眠记录，点上方一键同步或手动添加~</p>
           ) : (
@@ -948,8 +968,19 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
               {records.map((r) => {
                 const badge = scoreLabel(r.score);
                 const hasStages = r.hasStageData ?? (r.deepMinutes > 0 || r.remMinutes > 0 || (r.coreMinutes ?? 0) > 0);
+                const isActive = latest?.id === r.id;
                 return (
-                  <div key={r.id} className="py-2.5 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    key={r.id}
+                    onClick={() => {
+                      setSelectedSleepId(r.id);
+                      detailCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                    className={`w-full text-left py-2.5 px-2 -mx-2 rounded-xl flex items-center justify-between gap-2 transition ${
+                      isActive ? 'bg-[#FAF6FF] ring-1 ring-purple-200' : 'hover:bg-[#FFF9FA]'
+                    }`}
+                  >
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-2 text-xs font-bold text-[#3A2E33]">
                         <span>{r.date}</span>
@@ -979,7 +1010,7 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
                         </span>
                       </div>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>

@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Bell, Download, Share2, Sparkles } from 'lucide-react';
 import { AiConfig, DailyLog, DailyStepsRecord, DailyWaterLog, LedgerEntry, MemoryItem, NutritionEntry, SleepRecord, TodoItem, WorkoutRecord } from '../types';
-import { analyzeWeeklyReportWithAi, getLocalDateOffsetStr, getLocalDateStr, isNativeFileBundle, triggerHaptic } from '../utils/standaloneAi';
+import {
+  analyzeWeeklyReportWithAi,
+  getLocalDateOffsetStr,
+  getLocalDateStr,
+  isNativeFileBundle,
+  scheduleNativeWeeklyReportReminder,
+  triggerHaptic,
+} from '../utils/standaloneAi';
 import { MiniBarRow, MiniSparkline } from './Charts';
 
 interface WeeklyReportViewProps {
@@ -111,8 +118,10 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
     const next = !weeklyAutoSend;
     setWeeklyAutoSend(next);
     localStorage.setItem('mm_weekly_auto_send', next ? '1' : '0');
-    setShareToast(next ? '已开启每周日 20:00 自动推送分析图' : '已暂停每周自动推送');
-    setTimeout(() => setShareToast(null), 2200);
+    scheduleNativeWeeklyReportReminder(next);
+    triggerHaptic('light');
+    setShareToast(next ? '已开启每周日 20:00 iPhone 系统通知推送' : '已暂停每周自动推送');
+    setTimeout(() => setShareToast(null), 2400);
   };
 
   const refreshAnalysis = async () => {
