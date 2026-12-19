@@ -2,12 +2,10 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Award,
-  Bell,
   Calendar,
   CheckSquare,
   ChevronRight,
   Download,
-  FlaskConical,
   HelpCircle,
   MessageCircle,
   Moon,
@@ -15,6 +13,7 @@ import {
   Pencil,
   Salad,
   Sparkles,
+  Upload,
   Wallet,
 } from 'lucide-react';
 import { PROVIDER_OPTIONS } from '../data/initialState';
@@ -40,6 +39,8 @@ interface ProfileViewProps {
   onOpenNutrition: () => void;
   onOpenQuickChat: () => void;
   onJumpLab: () => void;
+  onExportFullBackup?: () => Record<string, unknown>;
+  onRestoreFullBackup?: (data: Record<string, unknown>) => boolean;
   clickFxEnabled: boolean;
   onToggleClickFx: () => void;
 }
@@ -63,6 +64,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenNutrition,
   onOpenQuickChat,
   onJumpLab,
+  onExportFullBackup,
+  onRestoreFullBackup,
   clickFxEnabled,
   onToggleClickFx,
 }) => {
@@ -70,6 +73,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [showPwaModal, setShowPwaModal] = useState(false);
   const [showThemeModal, setShowThemeModal] = useState(false);
   const [showEditName, setShowEditName] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importJsonText, setImportJsonText] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
   const [infoModal, setInfoModal] = useState<string | null>(null);
 
   const [draftConfig, setDraftConfig] = useState<AiConfig>(aiConfig);
@@ -93,12 +99,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   }, []);
 
   const handleExport = () => {
-    const payload = { profile, memories, logs, experiments, exportedAt: new Date().toISOString() };
+    const payload = onExportFullBackup
+      ? onExportFullBackup()
+      : { profile, memories, logs, experiments, exportedAt: new Date().toISOString() };
     const jsonText = JSON.stringify(payload, null, 2);
     if (isNativeFileBundle()) {
       navigator.clipboard?.writeText(jsonText).catch(() => {});
       triggerHaptic('success');
-      setInfoModal('已将你的全部个人记忆、实验与配置备份 JSON 复制到剪贴板，可随时粘贴到备忘录保存~');
+      setInfoModal(
+        '已将你的全量个人数据备份（记忆、账单、营养、待办、睡眠、练舞与设置）复制到剪贴板，可粘贴到系统备忘录长期保存，换机时点「恢复数据备份」即可一键还原~'
+      );
       return;
     }
     const blob = new Blob([jsonText], { type: 'application/json' });
@@ -108,6 +118,30 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     a.download = `miaomiao-backup-${getLocalDateStr()}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleImportSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onRestoreFullBackup) return;
+    setImportError(null);
+    try {
+      const parsed = JSON.parse(importJsonText.trim());
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setImportError('备份格式不正确，请粘贴完整的 JSON 备份内容');
+        return;
+      }
+      const ok = onRestoreFullBackup(parsed as Record<string, unknown>);
+      if (!ok) {
+        setImportError('未在备份中找到可恢复的数据字段，请检查是否粘贴完整');
+        return;
+      }
+      triggerHaptic('success');
+      setShowImportModal(false);
+      setImportJsonText('');
+      setInfoModal('个人数据已成功恢复完成 ✨');
+    } catch {
+      setImportError('JSON 解析失败，请确认完整复制了导出时的全部备份文本');
+    }
   };
 
   const handleTestAi = async () => {
@@ -313,12 +347,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         {[
           {
             icon: <Download className="w-4 h-4 text-[#28A066]" />,
-            label: '导出个人数据备份',
+            label: '导出全量个人数据备份',
             onClick: handleExport,
           },
+          ...(onRestoreFullBackup
+            ? [
+                {
+                  icon: <Upload className="w-4 h-4 text-[#4C8BF5]" />,
+                  label: '从备份恢复数据（导入 JSON）',
+                  onClick: () => {
+                    setImportError(null);
+                    setShowImportModal(true);
+                  },
+                },
+              ]
+            : []),
           {
             icon: <HelpCircle className="w-4 h-4 text-[#8E7F85]" />,
-            label: '免 VPN 使用指南（iPhone）',
+            label: isNativeFileBundle() ? 'iPhone 原生版使用小贴士' : '免 VPN 使用指南（iPhone）',
             onClick: () => setShowPwaModal(true),
           },
           {
@@ -438,28 +484,81 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       )}
 
-      {/* iPhone PWA Install Guide Modal */}
+      {/* iPhone Guide Modal */}
       {showPwaModal && (
         <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-3xl p-5 space-y-3 shadow-xl">
-            <h3 className="font-bold text-base">把软件装到 iPhone 主屏幕（像 App 一样用）</h3>
-            <div className="rounded-2xl bg-[#FFF6F8] p-3 text-xs space-y-1.5 text-[#55474D]">
-              <p>
-                1. 确保 iPhone 与当前电脑连着同一个 Wi-Fi，用 Safari 打开：
-              </p>
-              <p className="font-mono text-[11px] bg-white px-2.5 py-1.5 rounded-lg border border-pink-100 text-[#F45D7D] break-all">
-                http://{lanIp}:3001
-              </p>
-              <p>2. 点击 Safari 底部中间的「分享」按钮（正方形向上箭头）。</p>
-              <p>3. 向下滑动点击「添加到主屏幕」，即可生成独立桌面图标，全屏打开且全程无需 VPN！</p>
-            </div>
+            <h3 className="font-bold text-base">
+              {isNativeFileBundle()
+                ? '贝和团 iPhone 原生版使用小贴士'
+                : '把软件装到 iPhone 主屏幕（像 App 一样用）'}
+            </h3>
+            {isNativeFileBundle() ? (
+              <div className="rounded-2xl bg-[#FFF6F8] p-3.5 text-xs space-y-2 text-[#55474D] leading-relaxed">
+                <p>✅ <b>全程免 VPN 稳定直连</b>：无论 Wi-Fi 还是 4G/5G 蜂窝网络，AI 对话、联网搜索、真人语音/视频电话与 28 支高清有声舞蹈均可秒开。</p>
+                <p>🎧 <b>AirPods 免提通话 & 自动打断</b>：语音/视频通话已原生适配蓝牙耳机麦克风，AI 说话时你随时开口即可自然打断接话。</p>
+                <p>🌙 <b>苹果健康自动同步</b>：每次打开 App 会自动静默拉取最新睡眠分期与步数，也可在「苹果健康」页面随时手动刷新。</p>
+                <p>📸 <b>周报长图与舞曲存相册</b>：支持一键把每周健康分析长图和真人教学视频直接保存到 iPhone 系统相册。</p>
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-[#FFF6F8] p-3 text-xs space-y-1.5 text-[#55474D]">
+                <p>
+                  1. 确保 iPhone 与当前电脑连着同一个 Wi-Fi，用 Safari 打开：
+                </p>
+                <p className="font-mono text-[11px] bg-white px-2.5 py-1.5 rounded-lg border border-pink-100 text-[#F45D7D] break-all">
+                  http://{lanIp}:3001
+                </p>
+                <p>2. 点击 Safari 底部中间的「分享」按钮（正方形向上箭头）。</p>
+                <p>3. 向下滑动点击「添加到主屏幕」，即可生成独立桌面图标，全屏打开且全程无需 VPN！</p>
+              </div>
+            )}
             <button
               onClick={() => setShowPwaModal(false)}
               className="w-full py-2.5 rounded-2xl bg-[#FF7E97] text-white text-xs font-semibold"
             >
-              太棒了，去试试
+              太棒了，我知道啦
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Restore Backup Modal */}
+      {showImportModal && (
+        <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <form onSubmit={handleImportSubmit} className="w-full max-w-md bg-white rounded-3xl p-5 space-y-3 shadow-xl">
+            <h3 className="font-bold text-base text-[#3A2E33]">恢复个人数据备份</h3>
+            <p className="text-[11px] text-[#8E7F85] leading-relaxed">
+              粘贴此前通过「导出全量个人数据备份」保存的 JSON 文本，将自动还原你的记忆、账单、营养、待办与健康数据。
+            </p>
+            <textarea
+              rows={6}
+              value={importJsonText}
+              onChange={(e) => setImportJsonText(e.target.value)}
+              placeholder='粘贴以 {"profile": ...} 开头的备份 JSON'
+              className="w-full rounded-xl bg-[#FFF8F6] border border-pink-100 p-2.5 text-[11px] font-mono focus:outline-none focus:border-[#FF7E97]"
+            />
+            {importError && (
+              <p className="text-[11px] text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                {importError}
+              </p>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                className="flex-1 py-2.5 rounded-xl bg-gray-100 text-xs text-[#6B5B61]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={!importJsonText.trim()}
+                className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-xs font-semibold disabled:opacity-50"
+              >
+                立即恢复
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

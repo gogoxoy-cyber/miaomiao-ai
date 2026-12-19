@@ -13,11 +13,13 @@ import {
   FlipHorizontal2,
   FolderPlus,
   Gauge,
+  Heart,
   Maximize2,
   Music,
   Pause,
   Play,
   Repeat,
+  Search,
   SkipBack,
   SkipForward,
   Square,
@@ -135,7 +137,18 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
   const [categories, setCategories] = useState<DanceCategory[]>(DEFAULT_DANCE_CATEGORIES);
   const [videos, setVideos] = useState<DanceVideoItem[]>(DEFAULT_DANCE_VIDEOS);
   const [importedVideos, setImportedVideos] = useState<DanceVideoItem[]>([]);
+  const [danceQuery, setDanceQuery] = useState('');
+  const [showAllWorkouts, setShowAllWorkouts] = useState(false);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('mm_dance_favs_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({
+    favorites: true,
     classical: true,
     kpop: true,
     jazz: false,
@@ -144,6 +157,19 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
     stretch: false,
     imported: true,
   });
+
+  const toggleFavoriteDance = (videoId: string) => {
+    triggerHaptic('light');
+    setFavoriteIds((prev) => {
+      const next = prev.includes(videoId) ? prev.filter((id) => id !== videoId) : [videoId, ...prev];
+      try {
+        localStorage.setItem('mm_dance_favs_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  };
 
   // Active video & fullscreen player state
   const [selectedVideo, setSelectedVideo] = useState<DanceVideoItem>(DEFAULT_DANCE_VIDEOS[0]);
@@ -222,30 +248,60 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
 
   const allVideos = useMemo(() => [...importedVideos, ...videos], [importedVideos, videos]);
 
+  const filteredVideos = useMemo(() => {
+    const q = danceQuery.trim().toLowerCase();
+    if (!q) return allVideos;
+    return allVideos.filter(
+      (v) =>
+        v.title.toLowerCase().includes(q) ||
+        v.tag.toLowerCase().includes(q) ||
+        v.level.toLowerCase().includes(q) ||
+        v.desc.toLowerCase().includes(q)
+    );
+  }, [allVideos, danceQuery]);
+
+  const favoriteVideos = useMemo(
+    () => filteredVideos.filter((v) => favoriteIds.includes(v.id)),
+    [filteredVideos, favoriteIds]
+  );
+
   const allCategories = useMemo(() => {
-    if (importedVideos.length === 0) return categories;
-    return [
-      {
+    const extra: DanceCategory[] = [];
+    if (favoriteVideos.length > 0) {
+      extra.push({
+        id: 'favorites',
+        name: '我的收藏舞曲',
+        emoji: '❤️',
+        color: '#F45D7D',
+        bg: '#FFF0F4',
+        desc: '点亮爱心收藏的常跳舞曲，随时一键跟练',
+      });
+    }
+    if (importedVideos.length > 0) {
+      extra.push({
         id: 'imported',
         name: '我的导入视频',
         emoji: '🎬',
         color: '#F45D7D',
         bg: '#FFF0F4',
         desc: '从手机相册导入的专属舞蹈视频，支持全屏、有声与镜像慢放',
-      },
-      ...categories,
-    ];
-  }, [categories, importedVideos.length]);
+      });
+    }
+    return [...extra, ...categories];
+  }, [categories, importedVideos.length, favoriteVideos.length]);
 
   const videosByCategory = useMemo(() => {
     const map: Record<string, DanceVideoItem[]> = {};
     for (const c of allCategories) map[c.id] = [];
-    for (const v of allVideos) {
+    if (favoriteVideos.length > 0) {
+      map['favorites'] = favoriteVideos;
+    }
+    for (const v of filteredVideos) {
       if (!map[v.category]) map[v.category] = [];
       map[v.category].push(v);
     }
     return map;
-  }, [allCategories, allVideos]);
+  }, [allCategories, filteredVideos, favoriteVideos]);
 
   const allExpanded = useMemo(
     () => allCategories.every((c) => Boolean(expandedMap[c.id])),
@@ -852,6 +908,26 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
           </div>
         )}
 
+        {/* Search Bar */}
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-[#9A8990] absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={danceQuery}
+            onChange={(e) => setDanceQuery(e.target.value)}
+            placeholder="搜索古典舞、女团舞、爵士、燃脂、入门..."
+            className="w-full pl-9 pr-8 py-2.5 rounded-2xl bg-white border border-pink-100 text-xs text-[#3A2E33] focus:outline-none focus:border-[#FF7E97] shadow-2xs"
+          />
+          {danceQuery && (
+            <button
+              onClick={() => setDanceQuery('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#9A8990]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
         {/* Multi-row Category Quick Jump Grid (NO horizontal scroll!) */}
         <div className="soft-card p-3 space-y-2.5">
           <div className="flex items-center justify-between">
@@ -861,7 +937,7 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
           <div className="grid grid-cols-3 gap-2">
             {allCategories.map((cat) => {
               const count = (videosByCategory[cat.id] || []).length;
-              const isOpen = Boolean(expandedMap[cat.id]);
+              const isOpen = Boolean(danceQuery.trim()) || Boolean(expandedMap[cat.id]);
               return (
                 <button
                   key={cat.id}
@@ -892,7 +968,7 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
           {allCategories.map((cat) => {
             const list = videosByCategory[cat.id] || [];
             if (list.length === 0) return null;
-            const isOpen = Boolean(expandedMap[cat.id]);
+            const isOpen = Boolean(danceQuery.trim()) || Boolean(expandedMap[cat.id]);
             return (
               <div
                 key={cat.id}
@@ -1002,13 +1078,26 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
                               <span className="text-[9px] text-[#8E7F85] truncate">
                                 {item.tag} · {item.bpm} BPM
                               </span>
-                              <button
-                                onClick={() => handleSaveVideoToPhone(item)}
-                                className="p-1 rounded-full bg-[#FFF2F5] text-[#F45D7D] shrink-0"
-                                title="保存到手机相册"
-                              >
-                                <Download className="w-3 h-3" />
-                              </button>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  onClick={() => toggleFavoriteDance(item.id)}
+                                  className={`p-1 rounded-full transition ${
+                                    favoriteIds.includes(item.id)
+                                      ? 'bg-[#FFEAF0] text-[#F45D7D]'
+                                      : 'bg-[#FFF7F9] text-[#C5B3BA]'
+                                  }`}
+                                  title={favoriteIds.includes(item.id) ? '取消收藏' : '收藏舞曲'}
+                                >
+                                  <Heart className={`w-3 h-3 ${favoriteIds.includes(item.id) ? 'fill-current' : ''}`} />
+                                </button>
+                                <button
+                                  onClick={() => handleSaveVideoToPhone(item)}
+                                  className="p-1 rounded-full bg-[#FFF2F5] text-[#F45D7D]"
+                                  title="保存到手机相册"
+                                >
+                                  <Download className="w-3 h-3" />
+                                </button>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -1230,7 +1319,7 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
             <p className="text-xs text-[#8E7F85] text-center py-3">点开上方真人视频跳完第一支舞吧~</p>
           ) : (
             <div className="space-y-2">
-              {records.slice(0, 5).map((r) => (
+              {(showAllWorkouts ? records : records.slice(0, 5)).map((r) => (
                 <div key={r.id} className="rounded-xl bg-[#FFF8F6] px-3 py-2 flex items-center justify-between text-xs">
                   <div className="min-w-0">
                     <p className="font-bold text-[#3A2E33] truncate">{r.courseTitle}</p>
@@ -1243,6 +1332,14 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
                   </span>
                 </div>
               ))}
+              {records.length > 5 && (
+                <button
+                  onClick={() => setShowAllWorkouts((v) => !v)}
+                  className="w-full py-1.5 rounded-xl bg-[#FFF6F8] text-[11px] font-medium text-[#F45D7D]"
+                >
+                  {showAllWorkouts ? '收起历史打卡' : `查看全部 ${records.length} 条打卡记录`}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1275,6 +1372,17 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={() => toggleFavoriteDance(fullscreenVideo.id)}
+                className={`w-9 h-9 rounded-full backdrop-blur-md flex items-center justify-center ${
+                  favoriteIds.includes(fullscreenVideo.id)
+                    ? 'bg-[#F45D7D]/85 text-white'
+                    : 'bg-white/15 text-white/85'
+                }`}
+                title={favoriteIds.includes(fullscreenVideo.id) ? '取消收藏' : '收藏舞曲'}
+              >
+                <Heart className={`w-4 h-4 ${favoriteIds.includes(fullscreenVideo.id) ? 'fill-current' : ''}`} />
+              </button>
               <button
                 onClick={handleFullscreenCheckIn}
                 className="px-2.5 py-1.5 rounded-full bg-[#35B378]/85 backdrop-blur-md text-white text-[11px] font-bold flex items-center gap-1"

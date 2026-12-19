@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Bell, Download, Share2, Sparkles } from 'lucide-react';
-import { AiConfig, DailyLog, DailyStepsRecord, LedgerEntry, MemoryItem, SleepRecord, TodoItem, WorkoutRecord } from '../types';
-import { analyzeWeeklyReportWithAi, getLocalDateStr, isNativeFileBundle, triggerHaptic } from '../utils/standaloneAi';
+import { AiConfig, DailyLog, DailyStepsRecord, DailyWaterLog, LedgerEntry, MemoryItem, NutritionEntry, SleepRecord, TodoItem, WorkoutRecord } from '../types';
+import { analyzeWeeklyReportWithAi, getLocalDateOffsetStr, getLocalDateStr, isNativeFileBundle, triggerHaptic } from '../utils/standaloneAi';
 import { MiniBarRow, MiniSparkline } from './Charts';
 
 interface WeeklyReportViewProps {
@@ -11,6 +11,8 @@ interface WeeklyReportViewProps {
   sleepRecords: SleepRecord[];
   stepsRecords: DailyStepsRecord[];
   ledgerEntries: LedgerEntry[];
+  nutritionEntries?: NutritionEntry[];
+  waterLogs?: DailyWaterLog[];
   todos: TodoItem[];
   aiConfig: AiConfig;
   onClose: () => void;
@@ -23,24 +25,50 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
   sleepRecords,
   stepsRecords,
   ledgerEntries,
+  nutritionEntries = [],
+  waterLogs = [],
   todos,
   aiConfig,
   onClose,
 }) => {
   const recent7 = logs.slice(-7);
+  const last7DateSet = new Set(Array.from({ length: 7 }, (_, i) => getLocalDateOffsetStr(i)));
+
   const avgSleepScore = sleepRecords.length
-    ? Math.round(sleepRecords.reduce((s, r) => s + r.score, 0) / sleepRecords.length)
+    ? Math.round(sleepRecords.slice(0, 7).reduce((s, r) => s + r.score, 0) / Math.min(7, sleepRecords.length))
     : recent7.length
     ? Math.round(recent7.reduce((s, l) => s + l.sleepQuality, 0) / recent7.length)
     : 82;
-  const totalWorkoutMins = Math.max(1, Math.round(workoutRecords.reduce((s, w) => s + w.durationSec, 0) / 60));
-  const totalKcal = workoutRecords.reduce((s, w) => s + w.calories, 0);
-  const avgDanceScore = workoutRecords.length
-    ? Math.round(workoutRecords.reduce((s, w) => s + w.score, 0) / workoutRecords.length)
+  const recentWorkouts = workoutRecords.filter((w) => last7DateSet.has(w.date));
+  const activeWorkouts = recentWorkouts.length > 0 ? recentWorkouts : workoutRecords.slice(0, 7);
+  const totalWorkoutMins = Math.round(activeWorkouts.reduce((s, w) => s + w.durationSec, 0) / 60);
+  const totalKcal = activeWorkouts.reduce((s, w) => s + w.calories, 0);
+  const avgDanceScore = activeWorkouts.length
+    ? Math.round(activeWorkouts.reduce((s, w) => s + w.score, 0) / activeWorkouts.length)
     : 92;
 
-  const foodEntries = ledgerEntries.filter((e) => e.category === '餐饮美食');
+  const recentFoodEntries = ledgerEntries.filter(
+    (e) => e.type === 'expense' && e.category === '餐饮美食' && last7DateSet.has(e.date)
+  );
+  const foodEntries =
+    recentFoodEntries.length > 0
+      ? recentFoodEntries
+      : ledgerEntries.filter((e) => e.type === 'expense' && e.category === '餐饮美食');
   const foodSpend = foodEntries.reduce((s, e) => s + e.amount, 0);
+
+  const recentNutrition = nutritionEntries.filter((n) => last7DateSet.has(n.date));
+  const nutritionDayCount = Math.max(1, new Set(recentNutrition.map((n) => n.date)).size);
+  const avgDailyKcal = recentNutrition.length
+    ? Math.round(recentNutrition.reduce((s, n) => s + n.calories, 0) / nutritionDayCount)
+    : 0;
+  const avgDailyProtein = recentNutrition.length
+    ? Math.round(recentNutrition.reduce((s, n) => s + n.protein, 0) / nutritionDayCount)
+    : 0;
+  const recentWater = waterLogs.filter((w) => last7DateSet.has(w.date) && w.cups > 0);
+  const avgWaterCups = recentWater.length
+    ? Number((recentWater.reduce((s, w) => s + w.cups, 0) / recentWater.length).toFixed(1))
+    : 0;
+
   const totalCoffee = recent7.reduce((s, l) => s + l.coffeeCups, 0);
   const doneTodos = todos.filter((t) => t.done).length;
   const todoRate = todos.length ? Math.round((doneTodos / todos.length) * 100) : 100;
@@ -53,9 +81,13 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
     return localStorage.getItem('mm_weekly_auto_send') !== '0';
   });
   const [findings, setFindings] = useState<string[]>([
-    `本周共完成 ${workoutRecords.length} 次古典舞/运动训练（累计 ${totalWorkoutMins} 分钟，燃脂 ${totalKcal} kcal），平均仪态评分 ${avgDanceScore}%`,
-    `苹果健康日均步行 ${avgSteps.toLocaleString()} 步 · 睡眠均分 ${avgSleepScore} 分，15:00 前喝咖啡的日子入睡明显更快`,
-    `本周餐饮美食支出 ¥${foodSpend.toFixed(0)}（共 ${foodEntries.length} 笔，咖啡 ${totalCoffee} 杯），饮食与作息配合稳定！`,
+    activeWorkouts.length > 0
+      ? `本周共完成 ${activeWorkouts.length} 次古典舞/运动训练（累计 ${totalWorkoutMins} 分钟，燃脂 ${totalKcal} kcal），平均仪态评分 ${avgDanceScore}%`
+      : '本周还没有练舞打卡记录，明天抽 5 分钟跟着老师活动一下吧~',
+    `苹果健康日均步行 ${avgSteps.toLocaleString()} 步 · 睡眠均分 ${avgSleepScore} 分${avgWaterCups > 0 ? ` · 日均喝水 ${avgWaterCups} 杯` : ''}`,
+    recentNutrition.length > 0
+      ? `近 7 天记录了 ${recentNutrition.length} 餐营养（日均 ${avgDailyKcal} kcal / 蛋白质 ${avgDailyProtein}g），餐饮支出 ¥${foodSpend.toFixed(0)}，咖啡 ${totalCoffee} 杯`
+      : `本周餐饮美食支出 ¥${foodSpend.toFixed(0)}（共 ${foodEntries.length} 笔，咖啡 ${totalCoffee} 杯），拍照记录饮食可以让分析更精准哦！`,
   ]);
   const [advice, setAdvice] = useState(
     '下周继续保持「练舞 + 早睡 + 少下午咖啡」的黄金组合，周日晚上记得点上方导出你的专属周报长图哦~'
@@ -118,7 +150,7 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
           : 0;
       const danceCount = workoutRecords.length;
       const aiRes = await analyzeWeeklyReportWithAi(
-        `本周数据：睡眠记录 ${sleepRecords.length} 晚（均分 ${avgSleep || '暂无'}），日均步数 ${avgStepsVal} 步，练舞 ${danceCount} 次（${totalWorkoutMins}分钟），餐饮支出 ¥${foodSpend.toFixed(0)}，待办完成 ${doneTodos}/${todos.length}，已知偏好：${memories.slice(0, 6).map((m) => m.content).join('；')}`,
+        `本周数据：睡眠记录 ${sleepRecords.length} 晚（均分 ${avgSleep || '暂无'}），日均步数 ${avgStepsVal} 步，练舞 ${danceCount} 次（${totalWorkoutMins}分钟），饮食营养记录 ${recentNutrition.length} 餐（日均 ${avgDailyKcal} kcal / 蛋白质 ${avgDailyProtein}g），日均喝水 ${avgWaterCups} 杯，餐饮支出 ¥${foodSpend.toFixed(0)}，待办完成 ${doneTodos}/${todos.length}，已知偏好：${memories.slice(0, 6).map((m) => m.content).join('；')}`,
         aiConfig
       );
       if (aiRes) {
@@ -173,7 +205,7 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
     const cards = [
       { label: '训练运动', val: `${totalWorkoutMins} 分钟`, sub: `燃脂 ${totalKcal} kcal · 均分 ${avgDanceScore}%`, bg: '#FFEAF0', fg: '#F45D7D' },
       { label: '睡眠健康', val: `${avgSleepScore} 分`, sub: `苹果睡眠评分均值`, bg: '#F1ECFF', fg: '#8B6CE8' },
-      { label: '饮食与咖啡', val: `¥${foodSpend.toFixed(0)}`, sub: `咖啡 ${totalCoffee} 杯 · 轻食记录`, bg: '#FFF5D9', fg: '#D98218' },
+      { label: '饮食与营养', val: avgDailyKcal > 0 ? `${avgDailyKcal} kcal` : `¥${foodSpend.toFixed(0)}`, sub: avgDailyKcal > 0 ? `蛋白 ${avgDailyProtein}g · 喝水 ${avgWaterCups}杯/天` : `咖啡 ${totalCoffee} 杯 · 餐饮 ¥${foodSpend.toFixed(0)}`, bg: '#FFF5D9', fg: '#D98218' },
       { label: '待办执行', val: `${todoRate}%`, sub: `已完成 ${doneTodos}/${todos.length} 项`, bg: '#E7F8F0', fg: '#28A066' },
     ];
     cards.forEach((c, idx) => {
@@ -281,7 +313,10 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
   };
 
   const handleShareText = async () => {
-    const text = `【贝和团周报】训练${totalWorkoutMins}分钟(${totalKcal}千卡)，睡眠均分${avgSleepScore}分，餐饮支出¥${foodSpend.toFixed(0)}，待办完成率${todoRate}%。建议：${advice}`;
+    const nutritionPart =
+      avgDailyKcal > 0 ? `，日均营养${avgDailyKcal}kcal(蛋白${avgDailyProtein}g)` : '';
+    const waterPart = avgWaterCups > 0 ? `，日均喝水${avgWaterCups}杯` : '';
+    const text = `【贝和团周报】训练${totalWorkoutMins}分钟(${totalKcal}千卡)，睡眠均分${avgSleepScore}分${nutritionPart}${waterPart}，餐饮支出¥${foodSpend.toFixed(0)}，待办完成率${todoRate}%。建议：${advice}`;
     if (navigator.share) {
       await navigator.share({ title: '我的每周训练健康饮食分析', text }).catch(() => {});
     } else if (navigator.clipboard) {
@@ -384,6 +419,35 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
               {todoRate}%
             </p>
             <p className="text-[9px] text-[#8E7F85]">{doneTodos}/{todos.length} 项</p>
+          </div>
+        </div>
+
+        {/* 7-Day Nutrition & Hydration Bar */}
+        <div className="soft-card p-3.5 bg-gradient-to-r from-[#FFFDF9] to-[#FFF6FA]">
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="text-xs font-bold text-[#3A2E33]">🥗 近 7 天营养与饮水概览</h3>
+            <span className="text-[10px] text-[#8E7F85]">已记 {recentNutrition.length} 餐</span>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-xl bg-white/90 border border-amber-100/80 py-2">
+              <p className="text-[10px] text-[#8E7F85]">日均热量</p>
+              <p className="text-sm font-bold text-[#D98218] mt-0.5">
+                {avgDailyKcal > 0 ? `${avgDailyKcal}` : '—'}
+                {avgDailyKcal > 0 && <span className="text-[9px] font-normal ml-0.5">kcal</span>}
+              </p>
+            </div>
+            <div className="rounded-xl bg-white/90 border border-emerald-100/80 py-2">
+              <p className="text-[10px] text-[#8E7F85]">日均蛋白质</p>
+              <p className="text-sm font-bold text-[#28A066] mt-0.5">
+                {avgDailyProtein > 0 ? `${avgDailyProtein}g` : '—'}
+              </p>
+            </div>
+            <div className="rounded-xl bg-white/90 border border-sky-100/80 py-2">
+              <p className="text-[10px] text-[#8E7F85]">日均喝水</p>
+              <p className="text-sm font-bold text-[#2E90D1] mt-0.5">
+                {avgWaterCups > 0 ? `${avgWaterCups} 杯` : '—'}
+              </p>
+            </div>
           </div>
         </div>
 

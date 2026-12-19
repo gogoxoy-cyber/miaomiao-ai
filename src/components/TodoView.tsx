@@ -1,15 +1,30 @@
-import React, { useState } from 'react';
-import { ArrowLeft, Check, Clock, Plus, Sparkles, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowLeft, Check, Clock, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { TodoItem, TodoPriority, TodoTag } from '../types';
+import { triggerHaptic } from '../utils/standaloneAi';
 
 interface TodoViewProps {
   todos: TodoItem[];
   onAddTodo: (item: Omit<TodoItem, 'id' | 'done' | 'createdAt'>) => void;
+  onUpdateTodo?: (id: string, patch: Partial<Pick<TodoItem, 'title' | 'tag' | 'priority' | 'dueTime'>>) => void;
   onSetTodoStatus: (id: string, done: boolean) => void;
   onDeleteTodo: (id: string) => void;
   onClearCompleted: () => void;
   onClose: () => void;
 }
+
+const PRIORITY_WEIGHT: Record<TodoPriority, number> = {
+  高: 0,
+  中: 1,
+  低: 2,
+};
+
+const QUICK_TODO_TEMPLATES: Array<{ title: string; tag: TodoTag; priority: TodoPriority; dueTime?: string }> = [
+  { title: '喝足 8 杯温水', tag: '日常', priority: '中' },
+  { title: '15:00 前喝完最后一杯咖啡', tag: '日常', priority: '高', dueTime: '15:00' },
+  { title: '跟练 10 分钟古典舞拉伸', tag: '练舞', priority: '中', dueTime: '20:30' },
+  { title: '23:00 前放下手机准备入睡', tag: '日常', priority: '高', dueTime: '23:00' },
+];
 
 const TAG_STYLE: Record<TodoTag, string> = {
   日常: 'bg-[#FFEAF0] text-[#F45D7D]',
@@ -27,6 +42,7 @@ const PRIORITY_STYLE: Record<TodoPriority, string> = {
 export const TodoView: React.FC<TodoViewProps> = ({
   todos,
   onAddTodo,
+  onUpdateTodo,
   onSetTodoStatus,
   onDeleteTodo,
   onClearCompleted,
@@ -37,15 +53,56 @@ export const TodoView: React.FC<TodoViewProps> = ({
   const [tag, setTag] = useState<TodoTag>('日常');
   const [priority, setPriority] = useState<TodoPriority>('中');
   const [dueTime, setDueTime] = useState('');
+  const [editingTodo, setEditingTodo] = useState<TodoItem | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editTag, setEditTag] = useState<TodoTag>('日常');
+  const [editPriority, setEditPriority] = useState<TodoPriority>('中');
+  const [editDueTime, setEditDueTime] = useState('');
 
   const doneCount = todos.filter((t) => t.done).length;
   const pct = todos.length ? Math.round((doneCount / todos.length) * 100) : 0;
 
-  const visible = todos.filter((t) => {
-    if (filter === 'pending') return !t.done;
-    if (filter === 'done') return t.done;
-    return true;
-  });
+  const visible = useMemo(() => {
+    const filtered = todos.filter((t) => {
+      if (filter === 'pending') return !t.done;
+      if (filter === 'done') return t.done;
+      return true;
+    });
+    return [...filtered].sort((a, b) => {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      const pw = PRIORITY_WEIGHT[a.priority] - PRIORITY_WEIGHT[b.priority];
+      if (pw !== 0) return pw;
+      const ta = a.dueTime || '99:99';
+      const tb = b.dueTime || '99:99';
+      return ta.localeCompare(tb);
+    });
+  }, [todos, filter]);
+
+  const handleToggleStatus = (id: string, done: boolean) => {
+    triggerHaptic(done ? 'success' : 'light');
+    onSetTodoStatus(id, done);
+  };
+
+  const openEditTodo = (item: TodoItem) => {
+    setEditingTodo(item);
+    setEditTitle(item.title);
+    setEditTag(item.tag);
+    setEditPriority(item.priority);
+    setEditDueTime(item.dueTime || '');
+  };
+
+  const saveEditTodo = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTodo || !editTitle.trim() || !onUpdateTodo) return;
+    onUpdateTodo(editingTodo.id, {
+      title: editTitle.trim(),
+      tag: editTag,
+      priority: editPriority,
+      dueTime: editDueTime || undefined,
+    });
+    triggerHaptic('light');
+    setEditingTodo(null);
+  };
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
@@ -162,6 +219,22 @@ export const TodoView: React.FC<TodoViewProps> = ({
               />
             </div>
           </div>
+          {/* Quick daily habit templates */}
+          <div className="flex gap-1.5 overflow-x-auto pb-0.5 pt-0.5">
+            {QUICK_TODO_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.title}
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  onAddTodo(tpl);
+                }}
+                className="shrink-0 px-2.5 py-1 rounded-full bg-[#FFF6F8] border border-pink-100 text-[10px] text-[#6B5B61] hover:border-[#FF7E97] active:scale-95 transition"
+              >
+                + {tpl.title}
+              </button>
+            ))}
+          </div>
         </form>
 
         {/* Filter Tabs */}
@@ -193,7 +266,7 @@ export const TodoView: React.FC<TodoViewProps> = ({
             <div key={item.id} className="p-3.5 flex items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() => onSetTodoStatus(item.id, !item.done)}
+                onClick={() => handleToggleStatus(item.id, !item.done)}
                 className="flex items-start gap-2.5 flex-1 min-w-0 text-left active:opacity-80 transition"
               >
                 <span
@@ -233,7 +306,7 @@ export const TodoView: React.FC<TodoViewProps> = ({
                 <div className="flex rounded-full bg-[#FFF5F7] p-0.5 border border-pink-100 text-[10px] font-semibold">
                   <button
                     type="button"
-                    onClick={() => onSetTodoStatus(item.id, false)}
+                    onClick={() => handleToggleStatus(item.id, false)}
                     className={`px-2 py-1 rounded-full transition ${
                       !item.done ? 'bg-[#FF7E97] text-white shadow-xs' : 'text-[#8E7F85]'
                     }`}
@@ -242,7 +315,7 @@ export const TodoView: React.FC<TodoViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onSetTodoStatus(item.id, true)}
+                    onClick={() => handleToggleStatus(item.id, true)}
                     className={`px-2 py-1 rounded-full transition ${
                       item.done ? 'bg-[#35B378] text-white shadow-xs' : 'text-[#8E7F85]'
                     }`}
@@ -250,6 +323,17 @@ export const TodoView: React.FC<TodoViewProps> = ({
                     完成
                   </button>
                 </div>
+
+                {onUpdateTodo && (
+                  <button
+                    type="button"
+                    onClick={() => openEditTodo(item)}
+                    className="text-[#C8B9BE] hover:text-[#F45D7D] p-1"
+                    title="编辑待办"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                )}
 
                 <button
                   onClick={() => onDeleteTodo(item.id)}
@@ -266,6 +350,73 @@ export const TodoView: React.FC<TodoViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Edit Todo Modal */}
+      {editingTodo && (
+        <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <form onSubmit={saveEditTodo} className="w-full max-w-md bg-white rounded-3xl p-5 space-y-3 shadow-xl">
+            <h3 className="font-bold text-base text-[#3A2E33]">编辑待办事项</h3>
+            <input
+              type="text"
+              value={editTitle}
+              onChange={(e) => setEditTitle(e.target.value)}
+              className="w-full rounded-xl bg-[#FFF8F6] border border-pink-100 p-2.5 text-sm focus:outline-none focus:border-[#FF7E97]"
+            />
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex gap-1">
+                {(['日常', '工作', '练舞', '省钱'] as TodoTag[]).map((t) => (
+                  <button
+                    type="button"
+                    key={t}
+                    onClick={() => setEditTag(t)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                      editTag === t ? 'bg-[#3A2E33] text-white' : TAG_STYLE[t]
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                {(['高', '中', '低'] as TodoPriority[]).map((p) => (
+                  <button
+                    type="button"
+                    key={p}
+                    onClick={() => setEditPriority(p)}
+                    className={`px-2 py-0.5 rounded-full text-[11px] border ${
+                      editPriority === p ? PRIORITY_STYLE[p] : 'bg-white text-[#8E7F85] border-gray-100'
+                    }`}
+                  >
+                    {p}优
+                  </button>
+                ))}
+                <input
+                  type="time"
+                  value={editDueTime}
+                  onChange={(e) => setEditDueTime(e.target.value)}
+                  className="rounded-lg bg-[#FFF8F6] border border-pink-100 px-1.5 py-0.5 text-[11px] text-[#6B5B61]"
+                />
+              </div>
+            </div>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingTodo(null)}
+                className="flex-1 py-2.5 rounded-xl bg-gray-100 text-xs text-[#6B5B61]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={!editTitle.trim()}
+                className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-xs font-semibold disabled:opacity-50"
+              >
+                保存修改
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
