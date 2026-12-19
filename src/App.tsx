@@ -52,10 +52,12 @@ import { QuickChatModal } from './components/QuickChatModal';
 import { CallExecutedActions, CallTurnLog, VoiceVideoCallView } from './components/VoiceVideoCallView';
 import { ClickEffectsLayer } from './components/ClickEffectsLayer';
 import {
+  cancelNativeReminder,
   computeSleepScoreClient,
   getLocalDateStr,
   getLocalMonthStr,
   getLocalTimeStr,
+  scheduleNativeTodoReminder,
   sendChatSmart,
   triggerHaptic,
 } from './utils/standaloneAi';
@@ -202,6 +204,20 @@ export function App() {
   const [aiConfig, setAiConfig] = usePersistedState<AiConfig>('mm_ai_config_v1', INITIAL_AI_CONFIG);
   const [clickFxEnabled, setClickFxEnabled] = usePersistedState<boolean>('mm_click_fx_v1', true);
   const [webSearchEnabled, setWebSearchEnabled] = usePersistedState<boolean>('mm_web_search_v1', true);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   // Quota-safe persistence for multi-session chats (strips old heavy images if storage approaches limit)
   useEffect(() => {
@@ -449,17 +465,21 @@ export function App() {
   };
 
   const handleAddTodo = (item: Omit<TodoItem, 'id' | 'done' | 'createdAt'>) => {
+    const newId = `td-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
     setTodos((prev) => [
       {
         ...item,
-        id: `td-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        id: newId,
         done: false,
         createdAt: getLocalDateStr(),
       },
       ...prev,
     ]);
+    if (item.dueTime) {
+      scheduleNativeTodoReminder(newId, item.title, item.dueTime);
+    }
     triggerHaptic('success');
-    pushToast(`已添加待办：${item.title} ✅`);
+    pushToast(item.dueTime ? `已添加待办并定时 ${item.dueTime} 提醒 ⏰` : `已添加待办：${item.title} ✅`);
   };
 
   const handleSetTodoStatus = (id: string, done: boolean) => {
@@ -468,6 +488,11 @@ export function App() {
         if (t.id !== id) return t;
         if (t.done !== done) {
           triggerHaptic(done ? 'success' : 'light');
+          if (done) {
+            cancelNativeReminder(`todo-${id}`);
+          } else if (t.dueTime) {
+            scheduleNativeTodoReminder(id, t.title, t.dueTime);
+          }
           pushToast(done ? `已选完成：「${t.title}」🎉` : `已设为未完成：「${t.title}」`);
         }
         return { ...t, done };
@@ -481,7 +506,12 @@ export function App() {
         if (t.id !== id) return t;
         const nextDone = !t.done;
         triggerHaptic(nextDone ? 'success' : 'light');
-        if (nextDone) pushToast(`完成待办「${t.title}」🎉`);
+        if (nextDone) {
+          cancelNativeReminder(`todo-${id}`);
+          pushToast(`完成待办「${t.title}」🎉`);
+        } else if (t.dueTime) {
+          scheduleNativeTodoReminder(id, t.title, t.dueTime);
+        }
         return { ...t, done: nextDone };
       })
     );
@@ -706,18 +736,20 @@ export function App() {
       }> = Array.isArray(data.todoItems) ? data.todoItems : [];
 
       if (extractedTodos.length > 0) {
-        setTodos((prev) => [
-          ...extractedTodos.map((t, idx) => ({
-            id: `td-${Date.now()}-${idx}`,
-            title: t.title,
-            done: false,
-            priority: t.priority || '中',
-            tag: t.tag || '日常',
-            dueTime: t.dueTime,
-            createdAt: fullDate,
-          })),
-          ...prev,
-        ]);
+        const nowStamp = Date.now();
+        const createdTodos: TodoItem[] = extractedTodos.map((t, idx) => ({
+          id: `td-${nowStamp}-${idx}`,
+          title: t.title,
+          done: false,
+          priority: t.priority || '中',
+          tag: t.tag || '日常',
+          dueTime: t.dueTime,
+          createdAt: fullDate,
+        }));
+        createdTodos.forEach((td) => {
+          if (td.dueTime) scheduleNativeTodoReminder(td.id, td.title, td.dueTime);
+        });
+        setTodos((prev) => [...createdTodos, ...prev]);
       }
 
       const extractedNutrition: Array<{
@@ -856,18 +888,20 @@ export function App() {
     const timeStr = getLocalTimeStr(now);
 
     if (actions.todos && actions.todos.length > 0) {
-      setTodos((prev) => [
-        ...actions.todos!.map((t, idx) => ({
-          id: `td-call-${Date.now()}-${idx}`,
-          title: t.title,
-          done: false,
-          priority: t.priority || '中',
-          tag: t.tag || '日常',
-          dueTime: t.dueTime,
-          createdAt: fullDate,
-        })),
-        ...prev,
-      ]);
+      const nowStamp = Date.now();
+      const createdCallTodos: TodoItem[] = actions.todos.map((t, idx) => ({
+        id: `td-call-${nowStamp}-${idx}`,
+        title: t.title,
+        done: false,
+        priority: t.priority || '中',
+        tag: t.tag || '日常',
+        dueTime: t.dueTime,
+        createdAt: fullDate,
+      }));
+      createdCallTodos.forEach((td) => {
+        if (td.dueTime) scheduleNativeTodoReminder(td.id, td.title, td.dueTime);
+      });
+      setTodos((prev) => [...createdCallTodos, ...prev]);
       pushToast(`通话已加入待办：${actions.todos[0].title} ✅`);
     }
 
@@ -952,7 +986,17 @@ export function App() {
     id: string,
     patch: Partial<Pick<TodoItem, 'title' | 'tag' | 'priority' | 'dueTime'>>
   ) => {
-    setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+    setTodos((prev) =>
+      prev.map((t) => {
+        if (t.id !== id) return t;
+        const next = { ...t, ...patch };
+        cancelNativeReminder(`todo-${id}`);
+        if (!next.done && next.dueTime) {
+          scheduleNativeTodoReminder(id, next.title, next.dueTime);
+        }
+        return next;
+      })
+    );
     pushToast('待办事项已更新 ✅');
   };
 
@@ -1040,6 +1084,13 @@ export function App() {
             className="fixed left-1/2 -translate-x-1/2 z-[95] bg-[#3A2E33]/92 backdrop-blur-md text-white text-xs px-4 py-2 rounded-full shadow-lg whitespace-nowrap animate-pop-in"
           >
             {toast}
+          </div>
+        )}
+
+        {/* Offline Network Indicator */}
+        {!isOnline && (
+          <div className="mt-1 mb-2 rounded-2xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-[11px] font-medium text-amber-800 text-center">
+            📶 当前处于离线状态 · 本地记录仍可正常保存，联网后恢复 AI 对话
           </div>
         )}
 
@@ -1263,7 +1314,10 @@ export function App() {
             onAddTodo={handleAddTodo}
             onUpdateTodo={handleUpdateTodo}
             onSetTodoStatus={handleSetTodoStatus}
-            onDeleteTodo={(id) => setTodos((prev) => prev.filter((t) => t.id !== id))}
+            onDeleteTodo={(id) => {
+              cancelNativeReminder(`todo-${id}`);
+              setTodos((prev) => prev.filter((t) => t.id !== id));
+            }}
             onClearCompleted={() => setTodos((prev) => prev.filter((t) => !t.done))}
             onClose={() => setShowTodos(false)}
           />
