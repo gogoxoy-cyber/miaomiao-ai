@@ -722,6 +722,78 @@ export async function parseMealPhotoWithAi(
   }
 }
 
+export async function estimateMealTextWithAi(
+  foodDescription: string,
+  aiConfig: AiConfig
+): Promise<{
+  foodName: string;
+  mealType: MealType;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  fiber: number;
+  nutrients: string[];
+  aiTip: string;
+} | null> {
+  const cleanText = foodDescription.trim();
+  const apiKey = cleanAsciiToken(aiConfig.apiKey);
+  const baseUrl = cleanBaseUrl(aiConfig.baseUrl);
+  if (!cleanText || aiConfig.provider === 'demo' || !apiKey || !baseUrl) return null;
+
+  const hour = new Date().getHours();
+  const guessMeal: MealType =
+    hour < 10 ? '早餐' : hour < 15 ? '午餐' : hour < 21 ? '晚餐' : '加餐';
+  const model = cleanAsciiToken(aiConfig.model) || 'deepseek-flash';
+
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        ...deepSeekFastExtras(baseUrl, model),
+        temperature: 0.2,
+        max_tokens: 320,
+        messages: [
+          {
+            role: 'user',
+            content: `你是专业营养师。估算这顿饭「${cleanText}」的营养数值，只返回 JSON：
+{"foodName":"简洁餐名(14字内)","mealType":"早餐|午餐|晚餐|加餐(不确定填${guessMeal})","calories":热量整数,"protein":蛋白质整数克,"carbs":碳水整数克,"fat":脂肪整数克,"fiber":膳食纤维整数克,"nutrients":["营养亮点1","营养亮点2"],"aiTip":"30字内营养点评"}`,
+          },
+        ],
+      }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const p = extractJsonObject<Record<string, unknown>>(data?.choices?.[0]?.message?.content || '');
+    if (!p) return null;
+    const num = (k: string) => {
+      const v = Number(p[k]);
+      return Number.isFinite(v) && v >= 0 ? Math.round(v) : 0;
+    };
+    const validMeals: MealType[] = ['早餐', '午餐', '晚餐', '加餐'];
+    return {
+      foodName: String(p.foodName || cleanText).slice(0, 24),
+      mealType: validMeals.includes(p.mealType as MealType) ? (p.mealType as MealType) : guessMeal,
+      calories: Math.max(10, num('calories')),
+      protein: num('protein'),
+      carbs: num('carbs'),
+      fat: num('fat'),
+      fiber: num('fiber'),
+      nutrients: Array.isArray(p.nutrients)
+        ? p.nutrients.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 6)
+        : [],
+      aiTip: String(p.aiTip || '营养均衡，记得搭配适量饮水哦~').slice(0, 80),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function analyzeWeeklyReportWithAi(
   summaryContext: string,
   aiConfig: AiConfig
