@@ -552,6 +552,11 @@ export function App() {
     pushToast(`已记录营养：${entry.foodName}（${entry.calories} kcal）🥗`);
   };
 
+  const handleUpdateNutritionEntry = (id: string, patch: Partial<NutritionEntry>) => {
+    setNutritionEntries((prev) => prev.map((e) => (e.id === id ? { ...e, ...patch } : e)));
+    pushToast('饮食记录已修改 🥗');
+  };
+
   const handleDeleteNutritionEntry = (id: string) => {
     setNutritionEntries((prev) => prev.filter((e) => e.id !== id));
   };
@@ -1087,15 +1092,14 @@ export function App() {
           </div>
         )}
 
-        {/* Offline Network Indicator */}
-        {!isOnline && (
-          <div className="mt-1 mb-2 rounded-2xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-[11px] font-medium text-amber-800 text-center">
-            📶 当前处于离线状态 · 本地记录仍可正常保存，联网后恢复 AI 对话
-          </div>
-        )}
-
         {/* Active Screen */}
         <main className="flex-1">
+          {/* Offline Network Indicator (inside main so hidden automatically under native video camera) */}
+          {!isOnline && (
+            <div className="mt-1 mb-2 rounded-2xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-[11px] font-medium text-amber-800 text-center">
+              📶 当前处于离线状态 · 本地记录仍可正常保存，联网后恢复 AI 对话
+            </div>
+          )}
           {activeTab === 'home' && (
             <HomeView
               profile={profile}
@@ -1367,6 +1371,7 @@ export function App() {
             goals={nutritionGoals}
             aiConfig={aiConfig}
             onAddEntry={handleAddNutritionEntry}
+            onUpdateEntry={handleUpdateNutritionEntry}
             onDeleteEntry={handleDeleteNutritionEntry}
             onUpdateWater={handleUpdateWater}
             onUpdateGoals={(nextGoals) => {
