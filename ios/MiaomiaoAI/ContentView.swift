@@ -47,6 +47,7 @@ struct ContentView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "voiceCall")
         config.userContentController.add(context.coordinator, name: "nativeCamera")
         config.userContentController.add(context.coordinator, name: "haptic")
+        config.userContentController.add(context.coordinator, name: "notifications")
 
         if let webDistURL = webDistURL {
             let schemeHandler = LocalBundleSchemeHandler(rootURL: webDistURL)
@@ -203,6 +204,11 @@ struct ContentView: UIViewRepresentable {
 
             if message.name == "haptic" {
                 handleHaptic(message.body)
+                return
+            }
+
+            if message.name == "notifications" {
+                NotificationManager.shared.handleMessage(message.body, webView: self.webView)
             }
         }
 

@@ -7,6 +7,7 @@ struct MiaomiaoAIApp: App {
 
     init() {
         Self.configureAudioSession()
+        NotificationManager.shared.configureDelegate()
     }
 
     var body: some Scene {
