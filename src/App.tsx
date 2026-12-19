@@ -400,9 +400,19 @@ export function App() {
     setMemories((prev) => prev.filter((m) => m.id !== id));
   };
 
+  const handleUpdateMemory = (id: string, patch: { category: MemoryCategory; content: string }) => {
+    setMemories((prev) => prev.map((m) => (m.id === id ? { ...m, ...patch } : m)));
+    pushToast('记忆已更新 💕');
+  };
+
   const handleAddLog = (log: Omit<DailyLog, 'id'>) => {
     setLogs((prev) => [...prev, { ...log, id: `l-${Date.now()}` }]);
     pushToast('实验记录已更新 🧪');
+  };
+
+  const handleDeleteLog = (id: string) => {
+    setLogs((prev) => prev.filter((l) => l.id !== id));
+    pushToast('已删除该条实验记录');
   };
 
   const handleAddExperiment = (title: string, subtitle: string) => {
@@ -419,9 +429,19 @@ export function App() {
     pushToast(`新实验「${title}」已开始！`);
   };
 
+  const handleDeleteExperiment = (id: string) => {
+    setExperiments((prev) => prev.filter((e) => e.id !== id));
+    pushToast('已移除该实验');
+  };
+
   const handleAddLedgerEntry = (entry: Omit<LedgerEntry, 'id'>) => {
     setLedgerEntries((prev) => [{ ...entry, id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` }, ...prev]);
     pushToast(`已入账：${entry.category} ${entry.type === 'income' ? '+' : '-'}¥${entry.amount.toFixed(2)} 💰`);
+  };
+
+  const handleUpdateLedgerEntry = (id: string, patch: Omit<LedgerEntry, 'id'>) => {
+    setLedgerEntries((prev) => prev.map((e) => (e.id === id ? { ...patch, id } : e)));
+    pushToast('账单记录已修改 ✓');
   };
 
   const handleDeleteLedgerEntry = (id: string) => {
@@ -928,6 +948,87 @@ export function App() {
     pushToast('通话记录已自动保存到 AI 聊天历史 ✨');
   };
 
+  const handleUpdateTodo = (
+    id: string,
+    patch: Partial<Pick<TodoItem, 'title' | 'tag' | 'priority' | 'dueTime'>>
+  ) => {
+    setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+    pushToast('待办事项已更新 ✅');
+  };
+
+  const handleExportFullBackup = () => ({
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    profile,
+    memories,
+    logs,
+    experiments,
+    todos,
+    ledgerEntries,
+    nutritionEntries,
+    waterLogs,
+    nutritionGoals,
+    sleepRecords,
+    stepsRecords,
+    workoutRecords,
+  });
+
+  const handleRestoreFullBackup = (data: Record<string, unknown>): boolean => {
+    let restoredAny = false;
+    if (data.profile && typeof data.profile === 'object' && !Array.isArray(data.profile)) {
+      setProfile((prev) => ({ ...prev, ...(data.profile as Partial<UserProfile>) }));
+      restoredAny = true;
+    }
+    if (Array.isArray(data.memories)) {
+      setMemories(data.memories as MemoryItem[]);
+      restoredAny = true;
+    }
+    if (Array.isArray(data.logs)) {
+      setLogs(data.logs as DailyLog[]);
+      restoredAny = true;
+    }
+    if (Array.isArray(data.experiments)) {
+      setExperiments(data.experiments as LabExperiment[]);
+      restoredAny = true;
+    }
+    if (Array.isArray(data.todos)) {
+      setTodos(data.todos as TodoItem[]);
+      restoredAny = true;
+    }
+    if (Array.isArray(data.ledgerEntries)) {
+      setLedgerEntries(data.ledgerEntries as LedgerEntry[]);
+      restoredAny = true;
+    }
+    if (Array.isArray(data.nutritionEntries)) {
+      setNutritionEntries(data.nutritionEntries as NutritionEntry[]);
+      restoredAny = true;
+    }
+    if (Array.isArray(data.waterLogs)) {
+      setWaterLogs(data.waterLogs as DailyWaterLog[]);
+      restoredAny = true;
+    }
+    if (data.nutritionGoals && typeof data.nutritionGoals === 'object' && !Array.isArray(data.nutritionGoals)) {
+      setNutritionGoals((prev) => ({ ...prev, ...(data.nutritionGoals as Partial<NutritionGoals>) }));
+      restoredAny = true;
+    }
+    if (Array.isArray(data.sleepRecords)) {
+      setSleepRecords(data.sleepRecords as SleepRecord[]);
+      restoredAny = true;
+    }
+    if (Array.isArray(data.stepsRecords)) {
+      setStepsRecords(data.stepsRecords as DailyStepsRecord[]);
+      restoredAny = true;
+    }
+    if (Array.isArray(data.workoutRecords)) {
+      setWorkoutRecords(data.workoutRecords as WorkoutRecord[]);
+      restoredAny = true;
+    }
+    if (restoredAny) {
+      pushToast('全量数据备份恢复成功 ✨');
+    }
+    return restoredAny;
+  };
+
   return (
     <div className={`min-h-dvh bg-gradient-to-b ${THEME_BG[profile.theme]} flex justify-center`}>
       <ClickEffectsLayer enabled={clickFxEnabled} />
@@ -954,6 +1055,14 @@ export function App() {
               sleepRecords={sleepRecords}
               stepsRecords={stepsRecords}
               nutritionEntries={nutritionEntries}
+              todayWaterCups={waterLogs.find((w) => w.date === getLocalDateStr())?.cups ?? 0}
+              waterGoalCups={nutritionGoals.waterCups}
+              onQuickAddWater={() => {
+                const today = getLocalDateStr();
+                const cur = waterLogs.find((w) => w.date === today)?.cups ?? 0;
+                handleUpdateWater(today, cur + 1);
+                pushToast(`喝水打卡 ${cur + 1}/${nutritionGoals.waterCups} 杯 💧`);
+              }}
               onSendMessage={handleSendMessage}
               onFeedRice={() => {
                 triggerHaptic('success');
@@ -983,7 +1092,9 @@ export function App() {
               experiments={experiments}
               logs={logs}
               onAddLog={handleAddLog}
+              onDeleteLog={handleDeleteLog}
               onAddExperiment={handleAddExperiment}
+              onDeleteExperiment={handleDeleteExperiment}
               onOpenReport={() => setShowReport(true)}
               onOpenSleep={() => setShowSleep(true)}
             />
@@ -993,6 +1104,7 @@ export function App() {
             <MemoryView
               memories={memories}
               onAddMemory={handleAddMemory}
+              onUpdateMemory={handleUpdateMemory}
               onDeleteMemory={handleDeleteMemory}
             />
           )}
@@ -1020,6 +1132,8 @@ export function App() {
               onOpenNutrition={() => setShowNutrition(true)}
               onOpenQuickChat={() => setShowQuickChat(true)}
               onJumpLab={() => setActiveTab('lab')}
+              onExportFullBackup={handleExportFullBackup}
+              onRestoreFullBackup={handleRestoreFullBackup}
               clickFxEnabled={clickFxEnabled}
               onToggleClickFx={() => {
                 setClickFxEnabled((v) => {
@@ -1101,6 +1215,8 @@ export function App() {
             sleepRecords={sleepRecords}
             stepsRecords={stepsRecords}
             ledgerEntries={ledgerEntries}
+            nutritionEntries={nutritionEntries}
+            waterLogs={waterLogs}
             todos={todos}
             aiConfig={aiConfig}
             onClose={() => setShowReport(false)}
@@ -1114,6 +1230,7 @@ export function App() {
             monthlyBudget={profile.monthlyBudget}
             aiConfig={aiConfig}
             onAddEntry={handleAddLedgerEntry}
+            onUpdateEntry={handleUpdateLedgerEntry}
             onDeleteEntry={handleDeleteLedgerEntry}
             onClearAllEntries={() => {
               setLedgerEntries([]);
@@ -1144,6 +1261,7 @@ export function App() {
           <TodoView
             todos={todos}
             onAddTodo={handleAddTodo}
+            onUpdateTodo={handleUpdateTodo}
             onSetTodoStatus={handleSetTodoStatus}
             onDeleteTodo={(id) => setTodos((prev) => prev.filter((t) => t.id !== id))}
             onClearCompleted={() => setTodos((prev) => prev.filter((t) => !t.done))}
@@ -1178,6 +1296,11 @@ export function App() {
             onAddTodoFromCare={(title) =>
               handleAddTodo({ title, priority: '中', tag: '日常' })
             }
+            onAskAiFromCare={(prompt) => {
+              setShowCare(false);
+              setShowQuickChat(true);
+              handleSendMessage(prompt);
+            }}
             onClose={() => setShowCare(false)}
           />
         )}
