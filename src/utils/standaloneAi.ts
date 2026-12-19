@@ -2,6 +2,80 @@ import { AiConfig, LedgerCategory, MealType, MemoryCategory, MemoryItem, TodoPri
 
 const WEB_SEARCH_ENDPOINT = 'https://beihetuan.47-86-231-134.sslip.io/api/web-search';
 
+/** Local YYYY-MM-DD (avoids UTC date drift between 00:00 and 08:00 Beijing time!) */
+export function getLocalDateStr(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getLocalDateOffsetStr(daysAgo: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  return getLocalDateStr(d);
+}
+
+export function getLocalMonthStr(d: Date = new Date()): string {
+  return getLocalDateStr(d).slice(0, 7);
+}
+
+export function getLocalTimeStr(d: Date = new Date()): string {
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+export function triggerHaptic(style: 'light' | 'medium' | 'success' | 'warning' = 'light'): void {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (window as any)?.webkit?.messageHandlers?.haptic?.postMessage(style);
+  } catch {
+    // ignore on web
+  }
+}
+
+export async function testAiConnection(
+  aiConfig: AiConfig
+): Promise<{ ok: boolean; latencyMs: number; model: string; message: string }> {
+  const apiKey = cleanAsciiToken(aiConfig.apiKey);
+  const baseUrl = cleanBaseUrl(aiConfig.baseUrl);
+  const model = resolveVisionModel(baseUrl, aiConfig.model);
+  if (aiConfig.provider === 'demo' || !baseUrl || (!apiKey && aiConfig.provider !== 'custom')) {
+    return { ok: false, latencyMs: 0, model, message: '请先填写有效的 API Key 和接口地址' };
+  }
+  const t0 = Date.now();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
+      body: JSON.stringify({
+        model,
+        ...deepSeekFastExtras(baseUrl, model),
+        max_tokens: 8,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    clearTimeout(timer);
+    const latencyMs = Date.now() - t0;
+    if (res.ok) {
+      return { ok: true, latencyMs, model, message: `连接成功 · ${model} · 延迟 ${latencyMs}ms` };
+    }
+    return { ok: false, latencyMs, model, message: `接口返回 HTTP ${res.status}，请检查 Key 或余额` };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - t0,
+      model,
+      message: err instanceof Error ? `连接失败：${err.message}` : '连接超时，请检查网络',
+    };
+  }
+}
+
 function formatLocalDateTime(): string {
   const now = new Date();
   const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
@@ -399,8 +473,8 @@ export async function parseReceiptWithAi(
   const baseUrl = cleanBaseUrl(aiConfig.baseUrl);
   if (aiConfig.provider === 'demo' || !apiKey || !baseUrl) return null;
 
-  const today = new Date().toISOString().slice(0, 10);
-  const nowTime = new Date().toTimeString().slice(0, 5);
+  const today = getLocalDateStr();
+  const nowTime = getLocalTimeStr();
   const model = resolveVisionModel(baseUrl, aiConfig.model);
 
   try {
@@ -495,7 +569,7 @@ export async function parseSleepScreenshotWithAi(
   const baseUrl = cleanBaseUrl(aiConfig.baseUrl);
   if (aiConfig.provider === 'demo' || !apiKey || !baseUrl) return null;
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalDateStr();
   const sleepModel = resolveVisionModel(baseUrl, aiConfig.model);
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -727,16 +801,19 @@ export async function sendChatSmart(params: {
   petName: string;
   userName: string;
   webSearchEnabled?: boolean;
+  signal?: AbortSignal;
+  onPartialText?: (visibleSoFar: string) => void;
 }) {
   const lastUser = [...params.messages].reverse().find((m) => m.role === 'user');
   const lastText = lastUser?.content || '';
   const hasAnyImage = params.messages.some((m) => Array.isArray(m.images) && m.images.length > 0);
   const wantWebSearch = params.webSearchEnabled !== false && shouldRunWebSearch(lastText);
 
-  if (!isNativeFileBundle() && !hasAnyImage && !wantWebSearch) {
+  if (!isNativeFileBundle() && !hasAnyImage && !wantWebSearch && !params.onPartialText) {
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
+        signal: params.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           messages: params.messages.map((m) => ({ role: m.role, content: m.content })),
@@ -760,7 +837,7 @@ export async function sendChatSmart(params: {
     }
   }
 
-  // Direct OpenAI-compatible API call (DeepSeek-V4.1-Flash vision + live web search + fast non-thinking mode!)
+  // Direct OpenAI-compatible API call (DeepSeek-V4.1-Flash vision + live web search + real-time SSE streaming!)
   const apiKey = cleanAsciiToken(params.aiConfig.apiKey);
   const baseUrl = cleanBaseUrl(params.aiConfig.baseUrl);
   const model = resolveVisionModel(baseUrl, params.aiConfig.model);
@@ -774,7 +851,6 @@ export async function sendChatSmart(params: {
     try {
       const memSummary = params.memories.slice(0, 12).map((m) => `- [${m.category}] ${m.content}`).join('\n');
       const recent = params.messages.slice(-10);
-      // Keep full image data on the most recent 2 image-bearing messages so latency & cost stay minimal
       const imageIndices = new Set<number>();
       for (let i = recent.length - 1; i >= 0 && imageIndices.size < 2; i--) {
         if (recent[i].images && recent[i].images!.length > 0) {
@@ -822,8 +898,10 @@ export async function sendChatSmart(params: {
 已知记忆：
 ${memSummary || '暂无'}${webBlock}`;
 
+      const wantStream = Boolean(params.onPartialText);
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
+        signal: params.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
@@ -831,14 +909,52 @@ ${memSummary || '暂无'}${webBlock}`;
         body: JSON.stringify({
           model,
           ...deepSeekFastExtras(baseUrl, model),
+          ...(wantStream ? { stream: true } : {}),
           messages: [{ role: 'system', content: systemPrompt }, ...apiMessages],
           temperature: 0.65,
           max_tokens: 900,
         }),
       });
       if (res.ok) {
-        const data = await res.json();
-        const rawReply = String(data?.choices?.[0]?.message?.content || '');
+        let rawReply = '';
+        if (wantStream && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let sseBuffer = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            sseBuffer += decoder.decode(value, { stream: true });
+            const lines = sseBuffer.split(/\r?\n/);
+            sseBuffer = lines.pop() || '';
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith('data:')) continue;
+              const payload = trimmed.slice(5).trim();
+              if (!payload || payload === '[DONE]') continue;
+              try {
+                const parsed = JSON.parse(payload);
+                const delta = parsed?.choices?.[0]?.delta?.content;
+                if (typeof delta === 'string' && delta) {
+                  rawReply += delta;
+                  const actIdx = rawReply.indexOf('[[ACTIONS]]');
+                  const partialBracket =
+                    actIdx < 0 && rawReply.lastIndexOf('[[') > rawReply.length - 12
+                      ? rawReply.lastIndexOf('[[')
+                      : -1;
+                  const safeEnd = actIdx >= 0 ? actIdx : partialBracket >= 0 ? partialBracket : rawReply.length;
+                  const visible = rawReply.slice(0, safeEnd).trim();
+                  if (visible) params.onPartialText?.(visible);
+                }
+              } catch {
+                // ignore partial SSE JSON
+              }
+            }
+          }
+        } else {
+          const data = await res.json();
+          rawReply = String(data?.choices?.[0]?.message?.content || '');
+        }
         const { cleanReply, actions } = parseAiReplyActions(rawReply);
         const local = localClientChat(lastText, params.memories, params.petName);
 
@@ -928,7 +1044,19 @@ ${memSummary || '暂无'}${webBlock}`;
           webSources: liveSearch?.sources || [],
         };
       }
-    } catch {
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return {
+          reply: '',
+          todoItems: [],
+          ledgerEntries: [],
+          nutritionEntries: [],
+          extractedMemories: [],
+          labUpdates: {},
+          webSources: liveSearch?.sources || [],
+          aborted: true,
+        };
+      }
       // fallback cleanly to local client mode
     }
   }
