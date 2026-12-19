@@ -15,6 +15,10 @@ on:
       - "src/**"
       - ".github/workflows/ios-testflight.yml"
 
+concurrency:
+  group: ios-testflight-build
+  cancel-in-progress: false
+
 jobs:
   testflight:
     runs-on: macos-15-intel
