@@ -33,6 +33,91 @@ export function triggerHaptic(style: 'light' | 'medium' | 'success' | 'warning' 
   }
 }
 
+export function scheduleNativeTodoReminder(id: string, title: string, dueTime?: string): void {
+  if (!dueTime || !/^\d{1,2}:\d{2}$/.test(dueTime)) return;
+  const [hh, mm] = dueTime.split(':').map(Number);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (window as any)?.webkit?.messageHandlers?.notifications?.postMessage({
+      action: 'scheduleDaily',
+      id: `todo-${id}`,
+      title: '贝和团 · 待办时间到啦 🐾',
+      body: title,
+      hour: hh,
+      minute: mm,
+      repeats: false,
+    });
+  } catch {
+    // ignore on web
+  }
+}
+
+export function cancelNativeReminder(id: string): void {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (window as any)?.webkit?.messageHandlers?.notifications?.postMessage({
+      action: 'cancel',
+      id,
+    });
+  } catch {
+    // ignore on web
+  }
+}
+
+export function scheduleNativeWeeklyReportReminder(enabled: boolean): void {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const bridge = (window as any)?.webkit?.messageHandlers?.notifications;
+    if (!bridge) return;
+    if (!enabled) {
+      bridge.postMessage({ action: 'cancel', id: 'weekly-report-sun' });
+      return;
+    }
+    bridge.postMessage({
+      action: 'scheduleWeekly',
+      id: 'weekly-report-sun',
+      title: '贝和团 · 本周健康分析图已生成 ✨',
+      body: '来看看本周睡眠、练舞与营养总结，还可以一键保存到相册哦~',
+      weekday: 1, // Sunday
+      hour: 20,
+      minute: 0,
+    });
+  } catch {
+    // ignore on web
+  }
+}
+
+export function scheduleNativeDailyReminder(
+  id: string,
+  title: string,
+  body: string,
+  hour: number,
+  minute: number,
+  enabled: boolean
+): void {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const bridge = (window as any)?.webkit?.messageHandlers?.notifications;
+    if (!bridge) return;
+    if (!enabled) {
+      bridge.postMessage({ action: 'cancel', id });
+      return;
+    }
+    bridge.postMessage({
+      action: 'scheduleDaily',
+      id,
+      title,
+      body,
+      hour,
+      minute,
+      repeats: true,
+    });
+  } catch {
+    // ignore on web
+  }
+}
+
 export async function testAiConnection(
   aiConfig: AiConfig
 ): Promise<{ ok: boolean; latencyMs: number; model: string; message: string }> {
