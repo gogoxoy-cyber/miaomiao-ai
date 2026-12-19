@@ -6,6 +6,7 @@ import {
   Droplets,
   Flame,
   ImagePlus,
+  Pencil,
   Plus,
   Salad,
   Settings2,
@@ -35,6 +36,7 @@ interface NutritionViewProps {
   goals: NutritionGoals;
   aiConfig: AiConfig;
   onAddEntry: (entry: Omit<NutritionEntry, 'id'>) => void;
+  onUpdateEntry?: (id: string, patch: Partial<NutritionEntry>) => void;
   onDeleteEntry: (id: string) => void;
   onUpdateWater: (date: string, cups: number) => void;
   onUpdateGoals: (goals: NutritionGoals) => void;
@@ -85,6 +87,7 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   goals,
   aiConfig,
   onAddEntry,
+  onUpdateEntry,
   onDeleteEntry,
   onUpdateWater,
   onUpdateGoals,
@@ -95,6 +98,7 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [photoDraft, setPhotoDraft] = useState<PhotoAnalysisDraft | null>(null);
   const [showManualModal, setShowManualModal] = useState(false);
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [showGoalModal, setShowGoalModal] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
 
@@ -140,6 +144,47 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   }, [dayEntries]);
 
   const waterCups = waterLogs.find((w) => w.date === selectedDate)?.cups ?? 0;
+  const remainingKcal = goals.calories - totals.calories;
+
+  const last7Calories = useMemo(() => {
+    return Array.from({ length: 7 }, (_, idx) => {
+      const date = getDateOffset(6 - idx);
+      const kcal = entries
+        .filter((e) => e.date === date)
+        .reduce((sum, e) => sum + e.calories, 0);
+      return { date, label: date.slice(5), kcal };
+    });
+  }, [entries]);
+  const max7Kcal = Math.max(goals.calories, ...last7Calories.map((d) => d.kcal), 1);
+
+  const openEditMeal = (item: NutritionEntry) => {
+    setEditingEntryId(item.id);
+    setMMealType(item.mealType);
+    setMName(item.foodName);
+    setMCal(String(item.calories));
+    setMProtein(String(item.protein));
+    setMCarbs(String(item.carbs));
+    setMFat(String(item.fat));
+    setMFiber(String(item.fiber || 0));
+    setMNote(item.note || '');
+    setMAiTip(item.aiTip || '');
+    setMNutrients(item.nutrients || []);
+    setShowManualModal(true);
+  };
+
+  const openNewManualMeal = () => {
+    setEditingEntryId(null);
+    setMName('');
+    setMCal('');
+    setMProtein('');
+    setMCarbs('');
+    setMFat('');
+    setMFiber('');
+    setMNote('');
+    setMAiTip('');
+    setMNutrients([]);
+    setShowManualModal(true);
+  };
 
   const calPct = Math.min(100, Math.round((totals.calories / Math.max(1, goals.calories)) * 100));
   const proPct = Math.min(100, Math.round((totals.protein / Math.max(1, goals.protein)) * 100));
@@ -242,10 +287,7 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   const submitManual = (e: React.FormEvent) => {
     e.preventDefault();
     if (!mName.trim()) return;
-    const now = new Date();
-    onAddEntry({
-      date: selectedDate,
-      time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+    const payload = {
       mealType: mMealType,
       foodName: mName.trim(),
       nutrients: mNutrients.length > 0 ? mNutrients : undefined,
@@ -256,8 +298,19 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
       fiber: Math.max(0, Math.round(Number(mFiber) || 0)),
       aiTip: mAiTip || undefined,
       note: mNote.trim() || undefined,
-    });
+    };
+    if (editingEntryId && onUpdateEntry) {
+      onUpdateEntry(editingEntryId, payload);
+    } else {
+      const now = new Date();
+      onAddEntry({
+        date: selectedDate,
+        time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+        ...payload,
+      });
+    }
     triggerHaptic('success');
+    setEditingEntryId(null);
     setMName('');
     setMCal('');
     setMProtein('');
@@ -537,16 +590,25 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
               <p className="text-xs font-bold text-[#8E7F85] flex items-center gap-1">
                 <Flame className="w-3.5 h-3.5 text-[#F45D7D]" /> {selectedDate} 已摄入热量
               </p>
-              <div className="flex items-baseline gap-1.5 mt-0.5">
+              <div className="flex items-baseline gap-1.5 mt-0.5 flex-wrap">
                 <span className="text-3xl font-black text-[#2F272B]">{totals.calories}</span>
                 <span className="text-xs font-bold text-[#8E7F85]">
                   / {goals.calories} kcal ({calPct}%)
                 </span>
+                <span
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                    remainingKcal >= 0
+                      ? 'bg-[#E7F8F0] text-[#28A066]'
+                      : 'bg-rose-50 text-rose-600'
+                  }`}
+                >
+                  {remainingKcal >= 0 ? `还可摄入 ${remainingKcal}` : `超出 ${Math.abs(remainingKcal)}`}
+                </span>
               </div>
             </div>
             <button
-              onClick={() => setShowManualModal(true)}
-              className="px-3 py-1.5 rounded-full bg-[#3A2E33] text-white text-[11px] font-bold flex items-center gap-1 shadow-xs"
+              onClick={openNewManualMeal}
+              className="px-3 py-1.5 rounded-full bg-[#3A2E33] text-white text-[11px] font-bold flex items-center gap-1 shadow-xs shrink-0"
             >
               <Plus className="w-3.5 h-3.5" /> 手动记一餐
             </button>
@@ -622,6 +684,54 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* 7-Day Interactive Calorie Trend Bars */}
+          <div className="rounded-2xl bg-white/85 border border-orange-100/70 p-3 space-y-2">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-bold text-[#3A2E33]">近 7 天热量趋势（点击切换日期）</span>
+              <span className="text-[10px] text-[#8E7F85]">目标 {goals.calories} kcal</span>
+            </div>
+            <div className="grid grid-cols-7 gap-1.5 items-end h-16">
+              {last7Calories.map((d) => {
+                const hPct = d.kcal > 0 ? Math.max(14, Math.round((d.kcal / max7Kcal) * 100)) : 8;
+                const isSelected = d.date === selectedDate;
+                const over = d.kcal > goals.calories;
+                return (
+                  <button
+                    key={d.date}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSelectedDate(d.date);
+                    }}
+                    className="flex flex-col items-center justify-end gap-1 h-full"
+                  >
+                    <div className="w-full flex-1 flex items-end">
+                      <div
+                        className={`w-full rounded-t-md transition-all ${
+                          d.kcal === 0
+                            ? 'bg-orange-100/70'
+                            : over
+                            ? 'bg-gradient-to-t from-[#F45D7D] to-[#FF9EB2]'
+                            : isSelected
+                            ? 'bg-gradient-to-t from-[#FF8B5E] to-[#FFB38A]'
+                            : 'bg-gradient-to-t from-[#34D399]/80 to-[#6EE7B7]'
+                        } ${isSelected ? 'ring-2 ring-[#F45D7D]/50' : ''}`}
+                        style={{ height: `${hPct}%` }}
+                      />
+                    </div>
+                    <span
+                      className={`text-[9px] ${
+                        isSelected ? 'font-extrabold text-[#F45D7D]' : 'text-[#8E7F85]'
+                      }`}
+                    >
+                      {d.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         {/* Today's Meals Timeline */}
@@ -673,12 +783,25 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                             {item.foodName}
                           </span>
                         </div>
-                        <button
-                          onClick={() => onDeleteEntry(item.id)}
-                          className="p-1 text-[#C2B3B8] hover:text-[#F45D7D] shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {onUpdateEntry && (
+                            <button
+                              type="button"
+                              onClick={() => openEditMeal(item)}
+                              className="p-1 text-[#C2B3B8] hover:text-[#F45D7D]"
+                              title="编辑餐食"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            onClick={() => onDeleteEntry(item.id)}
+                            className="p-1 text-[#C2B3B8] hover:text-[#F45D7D]"
+                            title="删除餐食"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                       <p className="text-[10px] text-[#8E7F85] mt-0.5">
                         {item.time} · <strong className="text-[#F45D7D]">{item.calories} kcal</strong> · 蛋白 {item.protein}g · 碳水 {item.carbs}g · 脂肪 {item.fat}g
@@ -733,8 +856,17 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
             className="w-full max-w-md bg-white rounded-3xl p-5 space-y-3 shadow-xl max-h-[85vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-base text-[#3A2E33]">手动记录一餐</h3>
-              <button type="button" onClick={() => setShowManualModal(false)} className="text-xs text-[#8E7F85]">
+              <h3 className="font-bold text-base text-[#3A2E33]">
+                {editingEntryId ? '编辑饮食记录' : '手动记录一餐'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingEntryId(null);
+                  setShowManualModal(false);
+                }}
+                className="text-xs text-[#8E7F85]"
+              >
                 取消
               </button>
             </div>

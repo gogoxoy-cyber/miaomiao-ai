@@ -864,6 +864,27 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
     }
   };
 
+  const handleSaveLiveSnapshot = async () => {
+    triggerHaptic('medium');
+    const frame = await captureCameraFrameAsync();
+    if (!frame) {
+      setActionBadges(['⚠️ 镜头画面尚未就绪，稍后再拍']);
+      return;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const saveBridge = (window as any)?.webkit?.messageHandlers?.saveMedia;
+    if (saveBridge) {
+      saveBridge.postMessage({ type: 'image', dataUrl: frame });
+      setActionBadges(['📸 画面已保存到 iPhone 相册']);
+    } else {
+      const a = document.createElement('a');
+      a.href = frame;
+      a.download = `miaomiao-call-snap-${Date.now()}.jpg`;
+      a.click();
+      setActionBadges(['📸 画面截图已下载']);
+    }
+  };
+
   const handleSendTyped = (e: React.FormEvent) => {
     e.preventDefault();
     if (!typedText.trim()) return;
@@ -932,7 +953,7 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
         )}
 
         {/* Top Bar */}
-        <header className="relative z-10 px-4 pt-safe pt-3 flex items-center justify-between gap-2">
+        <header className="relative z-10 px-4 pt-safe flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
             <div className="min-w-0">
@@ -979,27 +1000,53 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
 
         {/* Video Camera Floating Controls */}
         {videoOn && (
-          <div className="relative z-10 px-4 pt-2 flex items-center justify-between gap-2">
-            <span className="px-2.5 py-1 rounded-full bg-black/45 backdrop-blur-md border border-emerald-300/40 text-[10px] font-bold text-emerald-200 flex items-center gap-1">
-              <span className={`w-2 h-2 rounded-full ${nativeCameraReady || !hasNativeCamera ? 'bg-emerald-400 animate-pulse' : 'bg-amber-300'}`} />
-              {nativeCameraReady || !hasNativeCamera ? '👁️ 画面已连接 · AI 可见' : '正在打开原生镜头...'}
-            </span>
-            <div className="flex items-center gap-1.5">
+          <div className="relative z-10 px-4 pt-2 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="px-2.5 py-1 rounded-full bg-black/45 backdrop-blur-md border border-emerald-300/40 text-[10px] font-bold text-emerald-200 flex items-center gap-1">
+                <span className={`w-2 h-2 rounded-full ${nativeCameraReady || !hasNativeCamera ? 'bg-emerald-400 animate-pulse' : 'bg-amber-300'}`} />
+                {nativeCameraReady || !hasNativeCamera ? '👁️ 画面已连接 · AI 可见' : '正在打开原生镜头...'}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
+                  className="px-2.5 py-1.5 rounded-full bg-black/45 backdrop-blur-md border border-white/20 text-xs font-semibold flex items-center gap-1"
+                >
+                  <SwitchCamera className="w-4 h-4" />
+                  {facingMode === 'environment' ? '后置' : '前置'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleUserUtterance('帮我仔细看看当前镜头里的画面，告诉我你看到了什么')}
+                  className="px-2.5 py-1.5 rounded-full bg-gradient-to-r from-[#FF7E97] to-[#8B6CE8] text-xs font-bold flex items-center gap-1 shadow-md"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  看画面
+                </button>
+              </div>
+            </div>
+            {/* Live Vision Quick Superpower Chips */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               <button
                 type="button"
-                onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
-                className="px-2.5 py-1.5 rounded-full bg-black/45 backdrop-blur-md border border-white/20 text-xs font-semibold flex items-center gap-1"
+                onClick={() => handleUserUtterance('帮我识别镜头里这顿食物的热量和营养，并自动记录到营养记录')}
+                className="shrink-0 px-2.5 py-1 rounded-full bg-black/45 backdrop-blur-md border border-emerald-300/35 text-[11px] font-semibold text-emerald-100 flex items-center gap-1"
               >
-                <SwitchCamera className="w-4 h-4" />
-                {facingMode === 'environment' ? '后置' : '前置'}
+                <Salad className="w-3 h-3 text-emerald-300" /> 识餐记营养
               </button>
               <button
                 type="button"
-                onClick={() => handleUserUtterance('帮我仔细看看当前镜头里的画面，告诉我你看到了什么')}
-                className="px-2.5 py-1.5 rounded-full bg-gradient-to-r from-[#FF7E97] to-[#8B6CE8] text-xs font-bold flex items-center gap-1 shadow-md"
+                onClick={() => handleUserUtterance('帮我看一下镜头里的消费小票或商品价格，自动帮我记一笔账')}
+                className="shrink-0 px-2.5 py-1 rounded-full bg-black/45 backdrop-blur-md border border-amber-300/35 text-[11px] font-semibold text-amber-100 flex items-center gap-1"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                看画面
+                <Wallet className="w-3 h-3 text-amber-300" /> 看小票记账
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveLiveSnapshot}
+                className="shrink-0 px-2.5 py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/25 text-[11px] font-semibold text-white/90 flex items-center gap-1"
+              >
+                <Camera className="w-3 h-3 text-pink-300" /> 抓拍存相册
               </button>
             </div>
           </div>
