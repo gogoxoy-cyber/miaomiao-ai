@@ -16,7 +16,11 @@ struct MiaomiaoAIApp: App {
         }
         .onChange(of: scenePhase) { newPhase in
             if newPhase == .active {
-                Self.configureAudioSession()
+                if NativeVoiceCallManager.shared.isCallActive {
+                    NativeVoiceCallManager.shared.resumeAfterForeground()
+                } else {
+                    Self.configureAudioSession()
+                }
                 LocalWebServer.shared.ensureRunning()
             }
         }

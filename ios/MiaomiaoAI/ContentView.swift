@@ -46,6 +46,7 @@ struct ContentView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "saveMedia")
         config.userContentController.add(context.coordinator, name: "voiceCall")
         config.userContentController.add(context.coordinator, name: "nativeCamera")
+        config.userContentController.add(context.coordinator, name: "haptic")
 
         if let webDistURL = webDistURL {
             let schemeHandler = LocalBundleSchemeHandler(rootURL: webDistURL)
@@ -197,12 +198,47 @@ struct ContentView: UIViewRepresentable {
 
             if message.name == "nativeCamera" {
                 NativeCameraManager.shared.handleMessage(message.body, webView: self.webView)
+                return
+            }
+
+            if message.name == "haptic" {
+                handleHaptic(message.body)
+            }
+        }
+
+        private func handleHaptic(_ body: Any) {
+            let style = (body as? String) ?? ((body as? [String: Any])?["style"] as? String) ?? "light"
+            DispatchQueue.main.async {
+                switch style {
+                case "success":
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                case "warning":
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                case "medium":
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                default:
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
             }
         }
 
         private func handleSaveMedia(_ body: Any) {
             guard let dict = body as? [String: Any] else {
-                notifySaveMedia(ok: false, message: "未能识别视频文件路径")
+                notifySaveMedia(ok: false, message: "未能识别媒体文件路径")
+                return
+            }
+
+            // Native iOS PNG/JPEG image save (e.g. Weekly Report analysis chart -> Photos)
+            if (dict["type"] as? String) == "image",
+               let dataUrl = dict["dataUrl"] as? String,
+               let commaIdx = dataUrl.firstIndex(of: ",") {
+                let b64 = String(dataUrl[dataUrl.index(after: commaIdx)...])
+                guard let imgData = Data(base64Encoded: b64),
+                      let uiImage = UIImage(data: imgData) else {
+                    notifySaveMedia(ok: false, message: "图片解码失败，请重试")
+                    return
+                }
+                saveImageToPhotos(image: uiImage)
                 return
             }
 
@@ -316,10 +352,57 @@ struct ContentView: UIViewRepresentable {
             }
         }
 
+        private func saveImageToPhotos(image: UIImage) {
+            let saveBlock = {
+                PHPhotoLibrary.shared().performChanges({
+                    PHAssetChangeRequest.creationRequestForAsset(from: image)
+                }) { success, error in
+                    DispatchQueue.main.async {
+                        if success {
+                            self.notifySaveMedia(ok: true, message: "分析长图已保存到 iPhone 相册 ✓")
+                        } else {
+                            self.presentShareSheet(items: [image])
+                            if let error = error {
+                                self.notifySaveMedia(ok: true, message: "已打开系统分享面板保存图片（\(error.localizedDescription)）")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if #available(iOS 14, *) {
+                PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                    DispatchQueue.main.async {
+                        if status == .authorized || status == .limited {
+                            saveBlock()
+                        } else {
+                            self.presentShareSheet(items: [image])
+                            self.notifySaveMedia(ok: true, message: "已唤起系统分享面板，点击「存储图像」即可保存到相册")
+                        }
+                    }
+                }
+            } else {
+                PHPhotoLibrary.requestAuthorization { status in
+                    DispatchQueue.main.async {
+                        if status == .authorized {
+                            saveBlock()
+                        } else {
+                            self.presentShareSheet(items: [image])
+                            self.notifySaveMedia(ok: true, message: "已唤起系统分享面板，点击「存储图像」即可保存到相册")
+                        }
+                    }
+                }
+            }
+        }
+
         private func presentShareSheet(for url: URL) {
+            presentShareSheet(items: [url])
+        }
+
+        private func presentShareSheet(items: [Any]) {
             guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
                   let rootVC = scene.windows.first?.rootViewController else { return }
-            let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
             if let pop = vc.popoverPresentationController {
                 pop.sourceView = rootVC.view
                 pop.sourceRect = CGRect(x: rootVC.view.bounds.midX, y: rootVC.view.bounds.midY, width: 1, height: 1)
@@ -403,6 +486,21 @@ struct ContentView: UIViewRepresentable {
             </body></html>
             """
             webView.loadHTMLString(html, baseURL: nil)
+        }
+
+        // Open target="_blank" external links (e.g., AI live web search citations) in Safari!
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if let url = navigationAction.request.url,
+               let scheme = url.scheme?.lowercased(),
+               (scheme == "http" || scheme == "https") {
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            }
+            return nil
         }
 
         @available(iOS 15.0, *)

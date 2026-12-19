@@ -4,12 +4,12 @@ import QuartzCore
 import Speech
 import WebKit
 
-/// Native iOS Full-Duplex Voice & Video Call Audio Engine:
+/// Native iOS Full-Duplex Voice & Video Call Audio Engine (Build 15):
 /// - Apple VPIO Hardware Acoustic Echo Cancellation (`setVoiceProcessingEnabled(true)` + `.voiceChat`)
+/// - Full AirPods / Bluetooth HFP + A2DP + Speaker routing + automatic interruption & route-change recovery
 /// - Plays Neural HD MP3 audio through `AVAudioPlayerNode` on the SAME `AVAudioEngine` so hardware AEC cancels AI's own speaker output
-/// - Keeps `SFSpeechRecognizer` alive even while AI is speaking -> TRUE Doubao-style auto barge-in ("你一开口说话 AI 立刻停嘴并无缝继续听你讲完")
-/// - Dual echo protection: Hardware VPIO AEC + transcript echo filter against `currentSpokenText`
-/// - Zero-latency local `AVSpeechSynthesizer` fallback + real-time mic amplitude metering
+/// - Parallel TTS clause pre-fetching (`prefetchUrl`) -> ~0ms gap between consecutive AI sentences
+/// - Separate `pauseListening` vs explicit `stopListening`/`setMuted` so auto barge-in stays active on EVERY turn!
 final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
     static let shared = NativeVoiceCallManager()
 
@@ -28,6 +28,12 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
     private var activeDownloadTask: URLSessionDataTask?
     private var activeTempAudioURL: URL?
 
+    // Parallel TTS prefetch cache (decoded 24kHz mono PCM buffers ready for instant 0ms playback)
+    private let prefetchLock = NSLock()
+    private var prefetchedBuffers: [String: AVAudioPCMBuffer] = [:]
+    private var prefetchOrder: [String] = []
+    private var prefetchTasks: [String: URLSessionDataTask] = [:]
+
     private var silenceTimer: Timer?
     private var speakPulseTimer: Timer?
     private var lastTranscript: String = ""
@@ -36,7 +42,7 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
     private var isListening: Bool = false
     private var isMuted: Bool = false
     private var isSpeaking: Bool = false
-    private var callActive: Bool = false
+    private(set) var isCallActive: Bool = false
     private var currentSpeakToken: String = ""
     private var lastMicMeterTs: TimeInterval = 0
     private var speakStartedAt: TimeInterval = 0
@@ -44,6 +50,71 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
     override init() {
         super.init()
         synthesizer.delegate = self
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    func resumeAfterForeground() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isCallActive else { return }
+            self.configureCallAudioSession()
+            self.ensureAudioEngineRunning()
+            if !self.isMuted && !self.isListening {
+                self.startRecognitionSession(localeId: self.currentLocaleId)
+            }
+        }
+    }
+
+    @objc private func handleAudioInterruption(_ notification: Notification) {
+        guard isCallActive,
+              let info = notification.userInfo,
+              let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isCallActive else { return }
+            if type == .ended {
+                self.configureCallAudioSession()
+                self.ensureAudioEngineRunning()
+                if !self.isMuted && !self.isListening {
+                    self.startRecognitionSession(localeId: self.currentLocaleId)
+                }
+            }
+        }
+    }
+
+    @objc private func handleAudioRouteChange(_ notification: Notification) {
+        guard isCallActive,
+              let info = notification.userInfo,
+              let reasonVal = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
+        guard reason == .newDeviceAvailable || reason == .oldDeviceUnavailable else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isCallActive else { return }
+            self.configureCallAudioSession()
+            if self.audioEngine.isRunning {
+                self.audioEngine.stop()
+            }
+            self.audioEngine.inputNode.removeTap(onBus: 0)
+            self.engineConfigured = false
+            self.ensureAudioEngineRunning()
+            if !self.isMuted {
+                self.startRecognitionSession(localeId: self.currentLocaleId)
+            }
+        }
     }
 
     func handleMessage(_ body: Any, webView: WKWebView?) {
@@ -59,22 +130,47 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
             case "startCall":
                 let locale = (dict["locale"] as? String) ?? "zh-CN"
                 self.startCall(localeId: locale)
+            case "setLocale":
+                if let locale = dict["locale"] as? String, !locale.isEmpty {
+                    let changed = locale != self.currentLocaleId
+                    self.currentLocaleId = locale
+                    if changed && self.isCallActive && self.isListening && !self.isMuted {
+                        self.startRecognitionSession(localeId: locale)
+                    }
+                }
             case "startListening":
                 let locale = (dict["locale"] as? String) ?? self.currentLocaleId
                 self.isMuted = false
                 self.startRecognitionSession(localeId: locale)
+            case "pauseListening":
+                // Temporarily pause recognition during AI thinking or settings modal WITHOUT marking user muted!
+                self.stopRecognitionOnly(emitFinalIfAny: false)
             case "stopListening":
+                // Explicit user mute
                 self.isMuted = true
                 self.stopRecognitionOnly(emitFinalIfAny: false)
             case "commitListening":
                 self.stopRecognitionOnly(emitFinalIfAny: true)
+            case "prefetchUrl":
+                let url = (dict["url"] as? String) ?? ""
+                if !url.isEmpty {
+                    self.prefetchTts(urlString: url)
+                }
             case "speakUrl":
                 let url = (dict["url"] as? String) ?? ""
                 let token = (dict["token"] as? String) ?? ""
                 let fallbackText = (dict["fallbackText"] as? String) ?? ""
                 let fallbackLang = (dict["fallbackLang"] as? String) ?? "zh-CN"
                 let fallbackRate = (dict["fallbackRate"] as? Double) ?? 0.52
-                self.speakUrl(urlString: url, token: token, fallbackText: fallbackText, fallbackLang: fallbackLang, fallbackRate: fallbackRate)
+                let allowBargeIn = (dict["allowBargeIn"] as? Bool) ?? true
+                self.speakUrl(
+                    urlString: url,
+                    token: token,
+                    fallbackText: fallbackText,
+                    fallbackLang: fallbackLang,
+                    fallbackRate: fallbackRate,
+                    allowBargeIn: allowBargeIn
+                )
             case "speakLocal":
                 let text = (dict["text"] as? String) ?? ""
                 let token = (dict["token"] as? String) ?? ""
@@ -95,13 +191,14 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
 
     private func startCall(localeId: String) {
         currentLocaleId = localeId
-        callActive = true
+        isCallActive = true
         isMuted = false
 
         SFSpeechRecognizer.requestAuthorization { [weak self] speechStatus in
             AVAudioSession.sharedInstance().requestRecordPermission { micGranted in
                 DispatchQueue.main.async {
                     guard let self = self else { return }
+                    guard self.isCallActive else { return }
                     guard micGranted else {
                         self.emit(["type": "error", "message": "未开启麦克风权限，请在 iPhone「设置 → 贝和团」开启麦克风后重试"])
                         return
@@ -124,11 +221,11 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
             try session.setCategory(
                 .playAndRecord,
                 mode: .voiceChat,
-                options: [.defaultToSpeaker, .allowBluetoothA2DP]
+                options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
             )
             try session.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
-            try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, options: [.defaultToSpeaker])
+            try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, options: [.defaultToSpeaker, .allowBluetooth])
             try? AVAudioSession.sharedInstance().setActive(true)
         }
     }
@@ -154,7 +251,6 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
         }
 
         let inputNode = audioEngine.inputNode
-        // Enable Apple hardware VPIO acoustic echo cancellation so speaker output doesn't echo into mic!
         if !inputNode.isVoiceProcessingEnabled {
             do {
                 try inputNode.setVoiceProcessingEnabled(true)
@@ -163,8 +259,6 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
             }
         }
 
-        // Connect playerNode with a fixed canonical 24kHz mono PCM format matching edge-tts MP3 output;
-        // mainMixerNode handles sample-rate/channel conversion to VPIO hardware automatically.
         audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: ttsPlaybackFormat)
 
         inputNode.removeTap(onBus: 0)
@@ -181,7 +275,7 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
                     self.lastMicMeterTs = now
                     let level = self.computeRMS(buffer: buffer)
                     DispatchQueue.main.async {
-                        if self.callActive && !self.isMuted {
+                        if self.isCallActive && !self.isMuted {
                             self.emit(["type": "level", "value": level])
                         }
                     }
@@ -202,7 +296,7 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
     // MARK: - Full-Duplex Streaming Speech Recognition (Alive even while AI speaks!)
 
     private func startRecognitionSession(localeId: String) {
-        guard callActive, !isMuted else { return }
+        guard isCallActive, !isMuted else { return }
         currentLocaleId = localeId
 
         stopRecognitionOnly(emitFinalIfAny: false)
@@ -232,7 +326,7 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
-                guard let self = self, self.isListening, self.callActive else { return }
+                guard let self = self, self.isListening, self.isCallActive else { return }
                 if let result = result {
                     let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !text.isEmpty {
@@ -270,14 +364,12 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
 
     /// Filter out residual speaker echo if any leaks through AEC while AI is speaking.
     private func isLikelyEchoOfAi(_ heard: String) -> Bool {
-        // Ignore the first 350ms right after playback starts (acoustic transient)
         if CACurrentMediaTime() - speakStartedAt < 0.35 {
             return true
         }
         let cleanHeard = heard.replacingOccurrences(of: "[\\s，。！？,.!?~～]", with: "", options: .regularExpression)
         if cleanHeard.isEmpty { return true }
 
-        // Single-char interrupt cues are allowed immediately ("停", "等", "别", "喂")
         let explicitStopWords = ["停", "等", "别", "不", "喂", "嗨", "哈", "闭"]
         if cleanHeard.count == 1 {
             return !explicitStopWords.contains(cleanHeard)
@@ -292,7 +384,7 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
 
     private func resetSilenceTimer() {
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.95, repeats: false) { [weak self] _ in
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.9, repeats: false) { [weak self] _ in
             self?.finalizeCurrentUtterance()
         }
     }
@@ -339,7 +431,72 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
         return (normalized * 100).rounded() / 100
     }
 
-    // MARK: - Neural MP3 Playback via AVAudioPlayerNode (Hardware AEC-synced!)
+    // MARK: - Parallel TTS Prefetch + Neural MP3 Playback via AVAudioPlayerNode
+
+    private func prefetchTts(urlString: String) {
+        guard isCallActive, let url = URL(string: urlString) else { return }
+        prefetchLock.lock()
+        let alreadyReady = prefetchedBuffers[urlString] != nil || prefetchTasks[urlString] != nil
+        prefetchLock.unlock()
+        if alreadyReady { return }
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8.5)
+        req.httpMethod = "GET"
+        let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            guard let self = self else { return }
+            self.prefetchLock.lock()
+            self.prefetchTasks.removeValue(forKey: urlString)
+            self.prefetchLock.unlock()
+
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard error == nil, status == 200, let audioData = data, !audioData.isEmpty else { return }
+
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("bht-pre-\(UUID().uuidString).mp3")
+            do {
+                try audioData.write(to: tempURL, options: .atomic)
+                let pcmBuffer = try self.decodeAudioToCanonicalBuffer(from: tempURL)
+                try? FileManager.default.removeItem(at: tempURL)
+
+                self.prefetchLock.lock()
+                if self.isCallActive {
+                    self.prefetchedBuffers[urlString] = pcmBuffer
+                    self.prefetchOrder.append(urlString)
+                    while self.prefetchOrder.count > 8 {
+                        let oldest = self.prefetchOrder.removeFirst()
+                        self.prefetchedBuffers.removeValue(forKey: oldest)
+                    }
+                }
+                self.prefetchLock.unlock()
+            } catch {
+                try? FileManager.default.removeItem(at: tempURL)
+            }
+        }
+        prefetchLock.lock()
+        prefetchTasks[urlString] = task
+        prefetchLock.unlock()
+        task.resume()
+    }
+
+    private func takePrefetchedBuffer(for urlString: String) -> AVAudioPCMBuffer? {
+        prefetchLock.lock()
+        let buf = prefetchedBuffers.removeValue(forKey: urlString)
+        if let idx = prefetchOrder.firstIndex(of: urlString) {
+            prefetchOrder.remove(at: idx)
+        }
+        prefetchLock.unlock()
+        return buf
+    }
+
+    private func clearPrefetchCache() {
+        prefetchLock.lock()
+        let tasks = Array(prefetchTasks.values)
+        prefetchTasks.removeAll()
+        prefetchedBuffers.removeAll()
+        prefetchOrder.removeAll()
+        prefetchLock.unlock()
+        tasks.forEach { $0.cancel() }
+    }
 
     private func decodeAudioToCanonicalBuffer(from fileURL: URL) throws -> AVAudioPCMBuffer {
         let audioFile = try AVAudioFile(forReading: fileURL)
@@ -353,7 +510,6 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
             throw NSError(domain: "NativeVoiceCall", code: -11, userInfo: [NSLocalizedDescriptionKey: "Decoded audio is empty"])
         }
 
-        // Fast zero-copy path when file format already matches 24kHz mono float32 PCM (edge-tts default)
         if srcFormat.sampleRate == ttsPlaybackFormat.sampleRate,
            srcFormat.channelCount == ttsPlaybackFormat.channelCount,
            srcFormat.commonFormat == ttsPlaybackFormat.commonFormat,
@@ -393,9 +549,36 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
         return outBuffer
     }
 
-    private func speakUrl(urlString: String, token: String, fallbackText: String, fallbackLang: String, fallbackRate: Double) {
-        guard callActive else { return }
-        interruptPlayback(notify: false)
+    private func playDecodedBuffer(_ pcmBuffer: AVAudioPCMBuffer, token: String) throws {
+        ensureAudioEngineRunning()
+        guard audioEngine.isRunning else {
+            throw NSError(domain: "NativeVoiceCall", code: -15, userInfo: [NSLocalizedDescriptionKey: "AudioEngine not running"])
+        }
+        playerNode.stop()
+        playerNode.volume = 1.0
+        emit(["type": "speakStart", "token": token])
+        speakStartedAt = CACurrentMediaTime()
+        startSpeakPulse()
+
+        playerNode.scheduleBuffer(pcmBuffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.currentSpeakToken == token else { return }
+                self.finishSpeaking(token: token)
+            }
+        }
+        playerNode.play()
+    }
+
+    private func speakUrl(
+        urlString: String,
+        token: String,
+        fallbackText: String,
+        fallbackLang: String,
+        fallbackRate: Double,
+        allowBargeIn: Bool
+    ) {
+        guard isCallActive else { return }
+        interruptPlayback(notify: false, keepPrefetch: true)
         configureCallAudioSession()
         ensureAudioEngineRunning()
 
@@ -404,10 +587,19 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
         isSpeaking = true
         speakStartedAt = CACurrentMediaTime()
 
-        // Keep recognition alive in full-duplex mode so the user can interrupt by just speaking,
-        // without wiping any in-progress user speech at clause boundaries.
-        if !isMuted && (!isListening || lastTranscript.isEmpty) {
+        // Keep recognition alive in full-duplex mode whenever user is NOT explicitly muted & barge-in is enabled!
+        if allowBargeIn && !isMuted && (!isListening || lastTranscript.isEmpty) {
             startRecognitionSession(localeId: currentLocaleId)
+        }
+
+        // Fast 0ms path if parallel prefetch already decoded this clause!
+        if let cachedBuffer = takePrefetchedBuffer(for: urlString) {
+            do {
+                try playDecodedBuffer(cachedBuffer, token: token)
+                return
+            } catch {
+                // Fall through to fresh fetch
+            }
         }
 
         guard let url = URL(string: urlString) else {
@@ -437,17 +629,16 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
         fallbackRate: Double,
         attempt: Int
     ) {
-        guard callActive, currentSpeakToken == token else { return }
+        guard isCallActive, currentSpeakToken == token else { return }
 
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 9.0)
         req.httpMethod = "GET"
 
         let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
-                guard let self = self, self.callActive, self.currentSpeakToken == token else { return }
+                guard let self = self, self.isCallActive, self.currentSpeakToken == token else { return }
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
 
-                // Empty/punctuation-only clause -> skip silently, never switch to Apple local voice!
                 if status == 400 || status == 204 {
                     self.finishSpeaking(token: token)
                     return
@@ -461,33 +652,17 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
                         let pcmBuffer = try self.decodeAudioToCanonicalBuffer(from: tempURL)
                         try? FileManager.default.removeItem(at: tempURL)
                         self.cleanupTempAudio()
-
-                        self.ensureAudioEngineRunning()
-                        guard self.audioEngine.isRunning else {
-                            throw NSError(domain: "NativeVoiceCall", code: -15, userInfo: [NSLocalizedDescriptionKey: "AudioEngine not running"])
-                        }
-                        self.playerNode.stop()
-                        self.playerNode.volume = 1.0
-                        self.emit(["type": "speakStart", "token": token])
-                        self.speakStartedAt = CACurrentMediaTime()
-                        self.startSpeakPulse()
-
-                        self.playerNode.scheduleBuffer(pcmBuffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                            DispatchQueue.main.async {
-                                guard let self = self, self.currentSpeakToken == token else { return }
-                                self.finishSpeaking(token: token)
-                            }
-                        }
-                        self.playerNode.play()
+                        try self.playDecodedBuffer(pcmBuffer, token: token)
                         return
                     } catch {
                         try? FileManager.default.removeItem(at: tempURL)
                     }
                 }
 
-                // Retry once automatically before ever falling back to local voice (prevents mid-call timbre flips!)
-                if attempt < 2 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                // Retry up to 2 times quickly before ever falling back to local Apple voice (prevents mid-call voice shifts!)
+                if attempt < 3 {
+                    let delay = attempt == 1 ? 0.25 : 0.5
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                         self?.fetchAndPlayTts(
                             url: url,
                             token: token,
@@ -512,8 +687,8 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func speakLocal(text: String, token: String, lang: String, rate: Double) {
-        guard callActive else { return }
-        interruptPlayback(notify: false)
+        guard isCallActive else { return }
+        interruptPlayback(notify: false, keepPrefetch: true)
         configureCallAudioSession()
 
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -539,7 +714,6 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
             ? exactMatches
             : allVoices.filter { $0.language.lowercased().hasPrefix(String(targetLang.prefix(2))) }
 
-        // Deterministic sort (highest quality first, then stable identifier) so local timbre never drifts
         let sorted = candidates.sorted { a, b in
             if a.quality.rawValue != b.quality.rawValue {
                 return a.quality.rawValue > b.quality.rawValue
@@ -601,9 +775,12 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    private func interruptPlayback(notify: Bool) {
+    private func interruptPlayback(notify: Bool, keepPrefetch: Bool = false) {
         activeDownloadTask?.cancel()
         activeDownloadTask = nil
+        if !keepPrefetch {
+            clearPrefetchCache()
+        }
         speakPulseTimer?.invalidate()
         speakPulseTimer = nil
         if playerNode.isPlaying {
@@ -623,9 +800,9 @@ final class NativeVoiceCallManager: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func endCall() {
-        callActive = false
+        isCallActive = false
         stopRecognitionOnly(emitFinalIfAny: false)
-        interruptPlayback(notify: false)
+        interruptPlayback(notify: false, keepPrefetch: false)
         if audioEngine.isRunning {
             audioEngine.stop()
         }
