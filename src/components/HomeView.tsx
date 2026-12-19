@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Activity, CalendarDays, Camera, CheckSquare, MessageCircle, Moon, Phone, Salad, Sparkles, Utensils, Video, Wallet, Wifi } from 'lucide-react';
 import { AiConfig, DailyStepsRecord, LedgerEntry, MemoryItem, NutritionEntry, SleepRecord, TodoItem, UserProfile } from '../types';
+import { getLocalDateStr, getLocalMonthStr, triggerHaptic } from '../utils/standaloneAi';
 
 interface HomeViewProps {
   profile: UserProfile;
@@ -63,6 +64,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [feedBounce, setFeedBounce] = useState(false);
 
   const handlePetTap = () => {
+    triggerHaptic('light');
     const next = PET_LINES[Math.floor(Math.random() * PET_LINES.length)];
     setPetSpeech(next);
   };
@@ -175,7 +177,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {/* Mini Ledger + Todo + Sleep Quick Strip */}
       {(() => {
-        const curMonth = new Date().toISOString().slice(0, 7);
+        const curMonth = getLocalMonthStr();
         const monthExp = ledgerEntries
           .filter((e) => e.type === 'expense' && e.date.startsWith(curMonth))
           .reduce((s, e) => s + e.amount, 0);
@@ -184,8 +186,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
         const doneTodos = todos.filter((t) => t.done).length;
         const nextTodo = todos.find((t) => !t.done);
         const latestSleep = sleepRecords[0]?.score;
-        const todaySteps = stepsRecords[0]?.steps ?? 0;
-        const todayDate = new Date().toISOString().slice(0, 10);
+        const todayDate = getLocalDateStr();
+        const todaySteps = stepsRecords.find((s) => s.date === todayDate)?.steps ?? stepsRecords[0]?.steps ?? 0;
         const todayMeals = nutritionEntries.filter((n) => n.date === todayDate);
         const todayKcal = todayMeals.reduce((s, n) => s + n.calories, 0);
         const todayProtein = todayMeals.reduce((s, n) => s + n.protein, 0);

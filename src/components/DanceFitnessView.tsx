@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { FilesetResolver, PoseLandmarker, NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { WorkoutRecord } from '../types';
+import { getLocalDateStr, triggerHaptic } from '../utils/standaloneAi';
 import {
   DANCE_CATALOG_URL,
   DEFAULT_DANCE_CATEGORIES,
@@ -156,6 +157,7 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
   const [fsDuration, setFsDuration] = useState(0);
   const [fsLoading, setFsLoading] = useState(true);
   const [fsError, setFsError] = useState<string | null>(null);
+  const [fsReloadSeq, setFsReloadSeq] = useState(0);
 
   // AI Camera Pose Coach panel state (collapsible)
   const [showAiCoach, setShowAiCoach] = useState(false);
@@ -275,6 +277,7 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
     setFsMuted(false);
     setFsLoading(true);
     setFsError(null);
+    setFsReloadSeq((n) => n + 1);
     setFsTime(0);
     setFsDuration(item.durationSec || 0);
   };
@@ -746,11 +749,28 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
         score,
         reps,
         calories,
-        date: new Date().toISOString().slice(0, 10),
+        date: getLocalDateStr(),
       });
     }
     setPoseStatus('idle');
     setCoachText(`辛苦啦！这次「${selectedVideo.title}」练习已保存，记得喝水拉伸~`);
+  };
+
+  const handleFullscreenCheckIn = () => {
+    if (!fullscreenVideo) return;
+    const practicedSec = Math.max(30, Math.round(fsTime > 15 ? fsTime : fullscreenVideo.durationSec || 45));
+    const calories = Math.max(3, Math.round((practicedSec / 60) * fullscreenVideo.kcalPerMin));
+    triggerHaptic('success');
+    onSaveWorkout({
+      courseTitle: fullscreenVideo.title,
+      durationSec: practicedSec,
+      score: 95,
+      reps: Math.max(1, Math.round(practicedSec / 15)),
+      calories,
+      date: getLocalDateStr(),
+    });
+    setSaveNotice(`已完成「${fullscreenVideo.title}」跟练打卡（燃脂 ${calories} kcal）✓`);
+    setTimeout(() => setSaveNotice(null), 2600);
   };
 
   const jumpToAiCoachFromPlayer = () => {
@@ -1256,6 +1276,14 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
 
             <div className="flex items-center gap-1.5 shrink-0">
               <button
+                onClick={handleFullscreenCheckIn}
+                className="px-2.5 py-1.5 rounded-full bg-[#35B378]/85 backdrop-blur-md text-white text-[11px] font-bold flex items-center gap-1"
+                title="记录本次练舞打卡"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                打卡
+              </button>
+              <button
                 onClick={enterNativeFullscreen}
                 className="px-2.5 py-1.5 rounded-full bg-white/15 backdrop-blur-md text-white text-[11px] font-semibold flex items-center gap-1"
                 title="系统原生横屏全屏"
@@ -1280,7 +1308,7 @@ export const DanceFitnessView: React.FC<DanceFitnessViewProps> = ({
           >
             <video
               ref={fsVideoRef}
-              key={fullscreenVideo.id}
+              key={`${fullscreenVideo.id}-${fsReloadSeq}`}
               src={fullscreenVideo.videoUrl}
               poster={fullscreenVideo.thumbUrl || undefined}
               playsInline

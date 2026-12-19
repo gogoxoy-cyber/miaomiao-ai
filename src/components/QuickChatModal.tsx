@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ChevronRight,
+  Copy,
   Globe,
   History,
   ImagePlus,
@@ -12,18 +14,54 @@ import {
   Salad,
   Send,
   Sparkles,
+  Square,
   Trash2,
   Video,
+  Volume2,
+  VolumeX,
   Wallet,
   X,
 } from 'lucide-react';
 import { AiConfig, ChatSession } from '../types';
-import { compressImageFileToDataUrl } from '../utils/standaloneAi';
+import { buildTtsUrl, compressImageFileToDataUrl, sanitizeTtsClause, triggerHaptic } from '../utils/standaloneAi';
+
+function renderRichLines(content: string) {
+  const lines = content.split('\n');
+  return lines.map((line, lineIdx) => {
+    const headingMatch = line.match(/^#{1,3}\s+(.+)$/);
+    const rawLine = headingMatch ? headingMatch[1] : line;
+    const parts = rawLine.split(/(\*\*[^*]+\*\*)/g);
+    const nodes = parts.map((part, i) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return (
+          <strong key={i} className="font-bold text-[#2F2429]">
+            {part.slice(2, -2)}
+          </strong>
+        );
+      }
+      return <React.Fragment key={i}>{part}</React.Fragment>;
+    });
+    if (headingMatch) {
+      return (
+        <div key={lineIdx} className="font-extrabold text-[#3A2E33] mt-1.5 mb-0.5">
+          {nodes}
+        </div>
+      );
+    }
+    return (
+      <div key={lineIdx} className={lineIdx > 0 && rawLine === '' ? 'h-1.5' : ''}>
+        {nodes}
+      </div>
+    );
+  });
+}
 
 interface QuickChatModalProps {
   petName: string;
   aiConfig: AiConfig;
   isSending: boolean;
+  streamingReply?: string;
+  onStopSending?: () => void;
   webSearchEnabled: boolean;
   onToggleWebSearch: () => void;
   sessions: ChatSession[];
@@ -51,6 +89,8 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
   petName,
   aiConfig,
   isSending,
+  streamingReply,
+  onStopSending,
   webSearchEnabled,
   onToggleWebSearch,
   sessions,
@@ -74,12 +114,16 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
   const [showSessions, setShowSessions] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [expandedSourcesMsgId, setExpandedSourcesMsgId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const voicePrefixRef = useRef<string>('');
   const listeningRef = useRef<boolean>(false);
+  const switchingToCallRef = useRef<boolean>(false);
   const webRecRef = useRef<unknown>(null);
+  const readAudioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
     listeningRef.current = listening;
@@ -118,14 +162,55 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
     window.addEventListener('nativeVoiceEvent', onNativeVoice);
     return () => {
       window.removeEventListener('nativeVoiceEvent', onNativeVoice);
-      if (listeningRef.current) {
+      if (listeningRef.current && !switchingToCallRef.current) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (window as any)?.webkit?.messageHandlers?.voiceCall?.postMessage({ action: 'endCall' });
+      }
+      if (readAudioRef.current) {
+        readAudioRef.current.pause();
+        readAudioRef.current = null;
       }
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       try { (webRecRef.current as any)?.stop?.(); } catch {}
     };
   }, []);
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = content;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch {}
+      document.body.removeChild(ta);
+    }
+    triggerHaptic('light');
+    setCopiedMsgId(msgId);
+    setTimeout(() => setCopiedMsgId((cur) => (cur === msgId ? null : cur)), 1600);
+  };
+
+  const handleToggleReadAloud = (msgId: string, content: string) => {
+    if (readAudioRef.current) {
+      readAudioRef.current.pause();
+      readAudioRef.current = null;
+    }
+    if (speakingMsgId === msgId) {
+      setSpeakingMsgId(null);
+      return;
+    }
+    const clean = sanitizeTtsClause(content);
+    if (!clean) return;
+    const savedVoice = localStorage.getItem('mm_call_voice_v1') || 'zh-CN-XiaoxiaoNeural';
+    const audio = new Audio(buildTtsUrl(clean, savedVoice, '+8%'));
+    readAudioRef.current = audio;
+    setSpeakingMsgId(msgId);
+    triggerHaptic('light');
+    audio.onended = () => setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+    audio.onerror = () => setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+    audio.play().catch(() => setSpeakingMsgId(null));
+  };
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) || sessions[0];
@@ -135,7 +220,7 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, isSending, activeSessionId]);
+  }, [messages.length, isSending, streamingReply, activeSessionId]);
 
   const handlePickImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -389,13 +474,13 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
               {/* Text Bubble */}
               {(msg.content || !msg.images?.length) && (
                 <div
-                  className={`max-w-[84%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
+                  className={`max-w-[84%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed break-words ${
                     msg.role === 'user'
-                      ? 'bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white rounded-br-sm shadow-xs'
+                      ? 'bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white rounded-br-sm shadow-xs whitespace-pre-wrap'
                       : 'bg-white text-[#3A2E33] rounded-bl-sm border border-pink-100/80 shadow-xs'
                   }`}
                 >
-                  {msg.content}
+                  {msg.role === 'assistant' ? renderRichLines(msg.content) : msg.content}
                 </div>
               )}
 
@@ -502,6 +587,42 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
 
               <div className="flex items-center gap-2 mt-1 px-1">
                 <span className="text-[10px] text-[#B0A1A7]">{msg.timestamp}</span>
+                {msg.role === 'assistant' && msg.content && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyMessage(msg.id, msg.content)}
+                      className="text-[10px] text-[#9A8990] hover:text-[#F45D7D] inline-flex items-center gap-0.5"
+                    >
+                      {copiedMsgId === msg.id ? (
+                        <>
+                          <Check className="w-2.5 h-2.5 text-[#28A066]" /> 已复制
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-2.5 h-2.5" /> 复制
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleReadAloud(msg.id, msg.content)}
+                      className={`text-[10px] inline-flex items-center gap-0.5 ${
+                        speakingMsgId === msg.id ? 'text-[#F45D7D] font-semibold' : 'text-[#9A8990] hover:text-[#F45D7D]'
+                      }`}
+                    >
+                      {speakingMsgId === msg.id ? (
+                        <>
+                          <VolumeX className="w-2.5 h-2.5" /> 停播
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="w-2.5 h-2.5" /> 朗读
+                        </>
+                      )}
+                    </button>
+                  </>
+                )}
                 {msg.extractedCount && msg.extractedCount > 0 ? (
                   <span className="text-[10px] text-[#F45D7D] bg-[#FFEAF0] px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5">
                     <Sparkles className="w-2.5 h-2.5" /> 记住 {msg.extractedCount} 条
@@ -512,20 +633,36 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
           ))}
 
           {isSending && (
-            <div className="flex items-start">
-              <div className="bg-white text-[#8E7F85] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs border border-pink-100 shadow-xs flex items-center gap-1.5">
-                {webSearchEnabled ? (
-                  <>
-                    <Globe className="w-3.5 h-3.5 text-[#0E8AD0] animate-spin" />
-                    {petName} 正在实时联网搜索并思考...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3.5 h-3.5 text-[#F45D7D] animate-spin" />
-                    {petName} 正在极速思考中...
-                  </>
-                )}
-              </div>
+            <div className="flex flex-col items-start gap-1.5">
+              {streamingReply ? (
+                <div className="max-w-[84%] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-[13px] leading-relaxed break-words bg-white text-[#3A2E33] border border-pink-100/80 shadow-xs">
+                  {renderRichLines(streamingReply)}
+                  <span className="inline-block w-1.5 h-3.5 bg-[#F45D7D] ml-0.5 align-middle animate-pulse rounded-xs" />
+                </div>
+              ) : (
+                <div className="bg-white text-[#8E7F85] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs border border-pink-100 shadow-xs flex items-center gap-1.5">
+                  {webSearchEnabled ? (
+                    <>
+                      <Globe className="w-3.5 h-3.5 text-[#0E8AD0] animate-spin" />
+                      {petName} 正在实时联网搜索并思考...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5 text-[#F45D7D] animate-spin" />
+                      {petName} 正在极速思考中...
+                    </>
+                  )}
+                </div>
+              )}
+              {onStopSending && (
+                <button
+                  type="button"
+                  onClick={onStopSending}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-pink-200 text-[10px] font-bold text-[#F45D7D] shadow-xs"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" /> 停止生成
+                </button>
+              )}
             </div>
           )}
 
@@ -571,7 +708,12 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (listening) toggleVoiceToText();
+                  switchingToCallRef.current = true;
+                  setListening(false);
+                  if (readAudioRef.current) {
+                    readAudioRef.current.pause();
+                    readAudioRef.current = null;
+                  }
                   onClose();
                   onStartVoiceCall();
                 }}
@@ -582,7 +724,12 @@ export const QuickChatModal: React.FC<QuickChatModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (listening) toggleVoiceToText();
+                  switchingToCallRef.current = true;
+                  setListening(false);
+                  if (readAudioRef.current) {
+                    readAudioRef.current.pause();
+                    readAudioRef.current = null;
+                  }
                   onClose();
                   onStartVideoCall();
                 }}

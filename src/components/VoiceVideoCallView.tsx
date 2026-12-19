@@ -25,6 +25,7 @@ import {
   sanitizeTtsClause,
   SPEECH_RATE_OPTIONS,
   streamVoiceCallAi,
+  triggerHaptic,
   VOICE_PRESETS,
 } from '../utils/standaloneAi';
 
@@ -141,6 +142,7 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
   const fastLocalRef = useRef(fastLocalVoice);
   const webSearchRef = useRef(webSearchEnabled);
   const videoOnRef = useRef(videoOn);
+  const showSettingsRef = useRef(showSettingsSheet);
 
   useEffect(() => {
     voiceIdRef.current = voiceId;
@@ -149,6 +151,10 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
   useEffect(() => {
     personaIdRef.current = personaId;
     localStorage.setItem('mm_call_persona_v1', personaId);
+    const p = CALL_PERSONAS.find((item) => item.id === personaId);
+    if (p) {
+      getNativeBridge()?.postMessage({ action: 'setLocale', locale: p.speechLocale });
+    }
   }, [personaId]);
   useEffect(() => {
     rateIdxRef.current = rateIdx;
@@ -397,6 +403,9 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
       isPlayingQueueRef.current = false;
       activeSpeakTokenRef.current = '';
       setAiLevel(0);
+      if (showSettingsRef.current) {
+        return;
+      }
       if (aiStreamDoneRef.current && !mutedRef.current) {
         beginListening();
       } else if (aiStreamDoneRef.current && mutedRef.current) {
@@ -456,12 +465,21 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
       if (callClosedRef.current) return;
       const clean = sanitizeTtsClause(clauseText);
       if (!clean) return;
-      speechQueueRef.current.push({
-        text: clean,
-        token: `sp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      });
+      const token = `sp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      speechQueueRef.current.push({ text: clean, token });
       if (!isPlayingQueueRef.current) {
         playNextInQueue();
+      } else if (!fastLocalRef.current) {
+        // Parallel pre-fetch & decode next clause in Swift while current clause plays (~0ms sentence gap!)
+        const bridge = getNativeBridge();
+        if (bridge) {
+          const vPreset = VOICE_PRESETS.find((v) => v.id === voiceIdRef.current) || VOICE_PRESETS[0];
+          const rateOpt = SPEECH_RATE_OPTIONS[rateIdxRef.current] || SPEECH_RATE_OPTIONS[1];
+          bridge.postMessage({
+            action: 'prefetchUrl',
+            url: buildTtsUrl(clean, vPreset.id, rateOpt.edgeRate),
+          });
+        }
       }
     },
     [playNextInQueue]
@@ -507,7 +525,8 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
       interruptNow(false);
       const bridge = getNativeBridge();
       if (bridge) {
-        bridge.postMessage({ action: 'stopListening' });
+        // Pause recognition while AI thinks WITHOUT marking user muted (preserves hands-free auto barge-in!)
+        bridge.postMessage({ action: 'pauseListening' });
       }
 
       const now = new Date();
@@ -667,6 +686,7 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
           break;
         case 'autoInterrupt':
           // User started speaking while AI was talking -> immediately cancel AI stream & TTS queue, keep listening!
+          triggerHaptic('light');
           abortAiRef.current?.abort();
           abortAiRef.current = null;
           speechQueueRef.current = [];
@@ -752,7 +772,19 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Pause mic while browsing voices/personas so background noise doesn't trigger AI turns
+  useEffect(() => {
+    showSettingsRef.current = showSettingsSheet;
+    const b = getNativeBridge();
+    if (showSettingsSheet) {
+      b?.postMessage({ action: 'pauseListening' });
+    } else if (!callClosedRef.current && !mutedRef.current && !isPlayingQueueRef.current && phaseRef.current !== 'thinking') {
+      beginListening();
+    }
+  }, [showSettingsSheet, beginListening]);
+
   const handleHangUp = () => {
+    triggerHaptic('medium');
     callClosedRef.current = true;
     interruptNow(false);
     document.documentElement.classList.remove('native-camera-active');
@@ -780,6 +812,7 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
   };
 
   const handleOrbTap = () => {
+    triggerHaptic('light');
     if (phase === 'speaking' || phase === 'thinking') {
       interruptNow(true);
       setAiSubtitle('已打断，你说我在听~');
@@ -819,6 +852,7 @@ export const VoiceVideoCallView: React.FC<VoiceVideoCallViewProps> = ({
         fallbackText: sampleText,
         fallbackLang: lang,
         fallbackRate: rateOpt.iosRate,
+        allowBargeIn: false,
       });
     } else {
       const a = new Audio(buildTtsUrl(sampleText, presetId, rateOpt.edgeRate));

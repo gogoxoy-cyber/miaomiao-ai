@@ -191,7 +191,11 @@ export const TodoView: React.FC<TodoViewProps> = ({
         <div className="soft-card divide-y divide-pink-50">
           {visible.map((item) => (
             <div key={item.id} className="p-3.5 flex items-center justify-between gap-2">
-              <div className="flex items-start gap-2.5 flex-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => onSetTodoStatus(item.id, !item.done)}
+                className="flex items-start gap-2.5 flex-1 min-w-0 text-left active:opacity-80 transition"
+              >
                 <span
                   className={`w-5 h-5 mt-0.5 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
                     item.done
@@ -223,7 +227,7 @@ export const TodoView: React.FC<TodoViewProps> = ({
                     )}
                   </div>
                 </div>
-              </div>
+              </button>
 
               <div className="flex items-center gap-1.5 shrink-0">
                 <div className="flex rounded-full bg-[#FFF5F7] p-0.5 border border-pink-100 text-[10px] font-semibold">

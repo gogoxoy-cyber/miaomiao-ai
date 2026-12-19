@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { PROVIDER_OPTIONS } from '../data/initialState';
 import { AiConfig, AiProvider, DailyLog, LabExperiment, MemoryItem, ThemeKey, UserProfile } from '../types';
+import { getLocalDateStr, isNativeFileBundle, testAiConnection, triggerHaptic } from '../utils/standaloneAi';
 
 interface ProfileViewProps {
   profile: UserProfile;
@@ -74,12 +75,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [draftConfig, setDraftConfig] = useState<AiConfig>(aiConfig);
   const [draftName, setDraftName] = useState(profile.name);
   const [draftPet, setDraftPet] = useState(profile.petName);
+  const [testingAi, setTestingAi] = useState(false);
+  const [testAiResult, setTestAiResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   useEffect(() => {
     setDraftConfig(aiConfig);
   }, [aiConfig]);
 
   useEffect(() => {
+    if (isNativeFileBundle()) return;
     fetch('/api/health')
       .then((r) => r.json())
       .then((d) => {
@@ -90,13 +94,29 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   const handleExport = () => {
     const payload = { profile, memories, logs, experiments, exportedAt: new Date().toISOString() };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const jsonText = JSON.stringify(payload, null, 2);
+    if (isNativeFileBundle()) {
+      navigator.clipboard?.writeText(jsonText).catch(() => {});
+      triggerHaptic('success');
+      setInfoModal('已将你的全部个人记忆、实验与配置备份 JSON 复制到剪贴板，可随时粘贴到备忘录保存~');
+      return;
+    }
+    const blob = new Blob([jsonText], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `miaomiao-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `miaomiao-backup-${getLocalDateStr()}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleTestAi = async () => {
+    setTestingAi(true);
+    setTestAiResult(null);
+    const res = await testAiConnection(draftConfig);
+    setTestAiResult({ ok: res.ok, message: res.message });
+    triggerHaptic(res.ok ? 'success' : 'warning');
+    setTestingAi(false);
   };
 
   const selectProvider = (provider: AiProvider) => {
@@ -127,10 +147,30 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   ];
 
   const badges = [
-    { title: '早睡早起', sub: '7天连续早睡', emoji: '☕', bg: 'bg-[#FFF5E8]' },
-    { title: '咖啡达人', sub: '累计记录30杯', emoji: '🧋', bg: 'bg-[#FFF0F4]' },
-    { title: '坚持不懈', sub: '连续记录30天', emoji: '🏠', bg: 'bg-[#F1ECFF]' },
-    { title: '观察之星', sub: '完成首个实验', emoji: '🧪', bg: 'bg-[#E9F8F1]' },
+    {
+      title: '相伴成长',
+      sub: `第 ${profile.joinedDays} 天`,
+      emoji: '🌸',
+      bg: 'bg-[#FFF5E8]',
+    },
+    {
+      title: '记忆守护',
+      sub: `已记 ${memories.length} 条`,
+      emoji: '💕',
+      bg: 'bg-[#FFF0F4]',
+    },
+    {
+      title: '记录达人',
+      sub: `共 ${logs.length} 条`,
+      emoji: '📝',
+      bg: 'bg-[#F1ECFF]',
+    },
+    {
+      title: '习惯实验',
+      sub: `${experiments.length} 项进行中`,
+      emoji: '🧪',
+      bg: 'bg-[#E9F8F1]',
+    },
   ];
 
   return (
@@ -236,6 +276,25 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* Bottom List */}
       <div className="soft-card divide-y divide-pink-50">
         <button
+          onClick={() => setShowThemeModal(true)}
+          className="w-full px-4 py-3.5 flex items-center justify-between text-xs text-[#4E3F45]"
+        >
+          <span className="flex items-center gap-2.5">
+            <Palette className="w-4 h-4 text-[#8B6CE8]" />
+            外观主题皮肤色
+          </span>
+          <span className="flex items-center gap-1 text-[11px] text-[#8E7F85]">
+            {profile.theme === 'sakura'
+              ? '樱花奶油粉'
+              : profile.theme === 'cream'
+              ? '焦糖布丁杏'
+              : profile.theme === 'mint'
+              ? '薄荷奶绿'
+              : '芋泥薰衣草'}
+            <ChevronRight className="w-4 h-4 text-[#C2B3B8]" />
+          </span>
+        </button>
+        <button
           onClick={onToggleClickFx}
           className="w-full px-4 py-3.5 flex items-center justify-between text-xs text-[#4E3F45]"
         >
@@ -253,6 +312,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </button>
         {[
           {
+            icon: <Download className="w-4 h-4 text-[#28A066]" />,
+            label: '导出个人数据备份',
+            onClick: handleExport,
+          },
+          {
             icon: <HelpCircle className="w-4 h-4 text-[#8E7F85]" />,
             label: '免 VPN 使用指南（iPhone）',
             onClick: () => setShowPwaModal(true),
@@ -262,7 +326,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             label: '关于贝和团 AI 助手',
             onClick: () =>
               setInfoModal(
-                '贝和团集成治愈系记忆中心、习惯实验室、记账本、苹果健康睡眠与步数同步，以及真人有声舞蹈跟练，在 iPhone 上无需 VPN 即可流畅使用。'
+                '贝和团集成治愈系 AI 聊天（流式联网 + 看图）、真人语音/视频电话、记账本、拍餐食营养分析、苹果健康睡眠与步数同步，以及真人有声舞蹈跟练，iPhone 上免 VPN 流畅直连。'
               ),
           },
         ].map((item) => (
@@ -342,12 +406,34 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </>
             )}
 
-            <button
-              type="submit"
-              className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white font-semibold text-sm"
-            >
-              保存并启用
-            </button>
+            {testAiResult && (
+              <div
+                className={`rounded-xl px-3 py-2 text-xs font-medium ${
+                  testAiResult.ok
+                    ? 'bg-[#E7F8F0] text-[#1E7A4D] border border-emerald-200'
+                    : 'bg-rose-50 text-rose-700 border border-rose-200'
+                }`}
+              >
+                {testAiResult.message}
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleTestAi}
+                disabled={testingAi}
+                className="px-4 py-3 rounded-2xl bg-[#FFF3F6] border border-pink-200 text-[#F45D7D] font-semibold text-xs shrink-0 disabled:opacity-50"
+              >
+                {testingAi ? '测速中...' : '测速连接'}
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white font-semibold text-sm"
+              >
+                保存并启用
+              </button>
+            </div>
           </form>
         </div>
       )}

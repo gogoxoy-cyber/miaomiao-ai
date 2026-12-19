@@ -16,7 +16,15 @@ import {
   X,
 } from 'lucide-react';
 import { AiConfig, LedgerCategory, LedgerEntry } from '../types';
-import { isNativeFileBundle, parseReceiptWithAi } from '../utils/standaloneAi';
+import {
+  compressImageFileToDataUrl,
+  getLocalDateOffsetStr,
+  getLocalDateStr,
+  getLocalMonthStr,
+  getLocalTimeStr,
+  isNativeFileBundle,
+  parseReceiptWithAi,
+} from '../utils/standaloneAi';
 
 interface LedgerViewProps {
   entries: LedgerEntry[];
@@ -60,18 +68,9 @@ function getCatMeta(cat: LedgerCategory) {
   return CATEGORIES.find((c) => c.key === cat) || CATEGORIES[CATEGORIES.length - 1];
 }
 
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('读取图片失败'));
-    reader.readAsDataURL(file);
-  });
-}
-
 function formatDateLabel(dateStr: string) {
-  const today = new Date().toISOString().slice(0, 10);
-  const yestDate = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const today = getLocalDateStr();
+  const yestDate = getLocalDateOffsetStr(1);
   if (dateStr === today) return '今天';
   if (dateStr === yestDate) return '昨天';
   return dateStr.slice(5);
@@ -87,7 +86,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onUpdateBudget,
   onClose,
 }) => {
-  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [selectedMonth, setSelectedMonth] = useState(getLocalMonthStr());
   const [hideAmount, setHideAmount] = useState(false);
   const [activeCatFilter, setActiveCatFilter] = useState<'all' | LedgerCategory>('all');
   const [showAllRows, setShowAllRows] = useState(false);
@@ -105,7 +104,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const [mAmount, setMAmount] = useState('');
   const [mCat, setMCat] = useState<LedgerCategory>('餐饮美食');
   const [mNote, setMNote] = useState('');
-  const [mDate, setMDate] = useState(new Date().toISOString().slice(0, 10));
+  const [mDate, setMDate] = useState(getLocalDateStr());
   const [budgetDraft, setBudgetDraft] = useState(String(monthlyBudget));
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -140,7 +139,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
     for (const file of files) {
       try {
-        const dataUrl = await fileToDataUrl(file);
+        const dataUrl = await compressImageFileToDataUrl(file, 1280, 0.84);
         if (isNativeFileBundle()) {
           const aiDraft = await parseReceiptWithAi(dataUrl, aiConfig);
           setDrafts((prev) => [
@@ -152,8 +151,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               amount: aiDraft?.amount || '',
               category: aiDraft?.category || '其他',
               note: aiDraft?.note || file.name.replace(/\.[^.]+$/, '').slice(0, 20) || '截图账单',
-              date: aiDraft?.date || new Date().toISOString().slice(0, 10),
-              time: aiDraft?.time || new Date().toTimeString().slice(0, 5),
+              date: aiDraft?.date || getLocalDateStr(),
+              time: aiDraft?.time || getLocalTimeStr(),
               reason:
                 aiDraft?.reason ||
                 '已加载截图预览，请核对或补充金额与分类后确认入账',
@@ -186,8 +185,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               amount: aiDraft?.amount || '',
               category: aiDraft?.category || '其他',
               note: aiDraft?.note || file.name.replace(/\.[^.]+$/, '').slice(0, 20) || '截图账单',
-              date: aiDraft?.date || new Date().toISOString().slice(0, 10),
-              time: aiDraft?.time || new Date().toTimeString().slice(0, 5),
+              date: aiDraft?.date || getLocalDateStr(),
+              time: aiDraft?.time || getLocalTimeStr(),
               reason: aiDraft?.reason || '已加载截图预览，请核对金额与分类后确认入账',
               ocrLines: [],
             },
@@ -206,7 +205,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             amount: d.amount ? String(d.amount) : '',
             category: d.category || '其他',
             note: d.note || '截图账单',
-            date: d.date || new Date().toISOString().slice(0, 10),
+            date: d.date || getLocalDateStr(),
             time: d.time || '12:00',
             reason: d.reason || '已自动预分类，可手动调整',
             ocrLines: Array.isArray(d.ocrLines) ? d.ocrLines : [],

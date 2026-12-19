@@ -21,7 +21,7 @@ import {
   NutritionEntry,
   NutritionGoals,
 } from '../types';
-import { compressImageFileToDataUrl, parseMealPhotoWithAi } from '../utils/standaloneAi';
+import { compressImageFileToDataUrl, getLocalDateOffsetStr, parseMealPhotoWithAi } from '../utils/standaloneAi';
 
 interface NutritionViewProps {
   entries: NutritionEntry[];
@@ -70,9 +70,7 @@ interface PhotoAnalysisDraft {
 }
 
 function getDateOffset(daysAgo: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - daysAgo);
-  return d.toISOString().slice(0, 10);
+  return getLocalDateOffsetStr(daysAgo);
 }
 
 export const NutritionView: React.FC<NutritionViewProps> = ({

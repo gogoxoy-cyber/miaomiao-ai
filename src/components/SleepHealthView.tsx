@@ -15,7 +15,13 @@ import {
   Sun,
 } from 'lucide-react';
 import { AiConfig, DailyLog, DailyStepsRecord, SleepRecord, WorkoutRecord } from '../types';
-import { computeSleepScoreClient, isNativeFileBundle, parseSleepScreenshotWithAi } from '../utils/standaloneAi';
+import {
+  compressImageFileToDataUrl,
+  computeSleepScoreClient,
+  getLocalDateStr,
+  isNativeFileBundle,
+  parseSleepScreenshotWithAi,
+} from '../utils/standaloneAi';
 import { MiniSparkline } from './Charts';
 
 interface SleepHealthViewProps {
@@ -42,15 +48,6 @@ function fmtMinutes(mins: number) {
   const h = Math.floor(safe / 60);
   const m = safe % 60;
   return `${h}小时${m}分`;
-}
-
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('读取图片失败'));
-    reader.readAsDataURL(file);
-  });
 }
 
 function scoreLabel(score: number) {
@@ -100,12 +97,14 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
   const hasNativeBridge = Boolean((window as any)?.webkit?.messageHandlers?.appleHealth);
 
   useEffect(() => {
-    fetch('/api/health')
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.lanIp) setLanIp(d.lanIp);
-      })
-      .catch(() => {});
+    if (!isNativeFileBundle()) {
+      fetch('/api/health')
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.lanIp) setLanIp(d.lanIp);
+        })
+        .catch(() => {});
+    }
 
     const onAppleHealthData = (ev: Event) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -120,7 +119,7 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
 
       if (Array.isArray(detail.dailySteps) && detail.dailySteps.length > 0) {
         const mappedSteps: DailyStepsRecord[] = detail.dailySteps.map((s: Record<string, unknown>) => ({
-          date: String(s.date || new Date().toISOString().slice(0, 10)),
+          date: String(s.date || getLocalDateStr()),
           steps: Number(s.steps) || 0,
           distanceKm: Number(s.distanceKm) || 0,
           activeKcal: Number(s.activeKcal) || 0,
@@ -159,7 +158,7 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
           });
           return {
             id: `hk-${String(item.date || idx)}`,
-            date: String(item.date || new Date().toISOString().slice(0, 10)),
+            date: String(item.date || getLocalDateStr()),
             bedTime: String(item.bedTime || '23:30'),
             wakeTime: String(item.wakeTime || '07:20'),
             inBedMinutes,
@@ -215,7 +214,7 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
         hasStageData,
       });
       onAddSleep({
-        date: detail.date || new Date().toISOString().slice(0, 10),
+        date: detail.date || getLocalDateStr(),
         bedTime: detail.bedTime || '23:30',
         wakeTime: detail.wakeTime || '07:20',
         inBedMinutes,
@@ -343,7 +342,7 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
     setErrorMsg(null);
     setParsing(true);
     try {
-      const dataUrl = await fileToDataUrl(file);
+      const dataUrl = await compressImageFileToDataUrl(file, 1280, 0.84);
       if (isNativeFileBundle()) {
         const aiSleep = await parseSleepScreenshotWithAi(dataUrl, aiConfig);
         if (!aiSleep) {
@@ -482,7 +481,7 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
       hasStageData,
     });
     onAddSleep({
-      date: new Date().toISOString().slice(0, 10),
+      date: getLocalDateStr(),
       bedTime,
       wakeTime,
       inBedMinutes,
@@ -505,7 +504,7 @@ export const SleepHealthView: React.FC<SleepHealthViewProps> = ({
   const submitManualSteps = (e: React.FormEvent) => {
     e.preventDefault();
     const steps = Math.max(0, Math.round(Number(manualSteps) || 0));
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalDateStr();
     onMergeSteps([
       {
         date: today,

@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Bell, Download, Share2, Sparkles } from 'lucide-react';
 import { AiConfig, DailyLog, DailyStepsRecord, LedgerEntry, MemoryItem, SleepRecord, TodoItem, WorkoutRecord } from '../types';
-import { analyzeWeeklyReportWithAi, isNativeFileBundle } from '../utils/standaloneAi';
+import { analyzeWeeklyReportWithAi, getLocalDateStr, isNativeFileBundle, triggerHaptic } from '../utils/standaloneAi';
 import { MiniBarRow, MiniSparkline } from './Charts';
 
 interface WeeklyReportViewProps {
@@ -62,6 +62,18 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
   );
   const [loadingAi, setLoadingAi] = useState(false);
   const [shareToast, setShareToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onSaveMediaResult = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (detail?.message) {
+        setShareToast(String(detail.message));
+        setTimeout(() => setShareToast(null), 3000);
+      }
+    };
+    window.addEventListener('saveMediaResult', onSaveMediaResult);
+    return () => window.removeEventListener('saveMediaResult', onSaveMediaResult);
+  }, []);
 
   const toggleAutoSend = () => {
     const next = !weeklyAutoSend;
@@ -155,7 +167,7 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
     ctx.fillText('贝和团 · 每周训练·健康·饮食分析图', 48, 78);
     ctx.fillStyle = '#8E7F85';
     ctx.font = '22px "PingFang SC", sans-serif';
-    ctx.fillText(`生成日期：${new Date().toISOString().slice(0, 10)} · 免VPN个人伴侣周报`, 48, 118);
+    ctx.fillText(`生成日期：${getLocalDateStr()} · 免VPN个人伴侣周报`, 48, 118);
 
     // 4 KPI Cards
     const cards = [
@@ -251,9 +263,18 @@ export const WeeklyReportView: React.FC<WeeklyReportViewProps> = ({
     ctx.fillText(`💡 ${advice.slice(0, 38)}`, 74, 1018);
 
     const dataUrl = canvas.toDataURL('image/png');
+    triggerHaptic('success');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const saveBridge = (window as any)?.webkit?.messageHandlers?.saveMedia;
+    if (saveBridge) {
+      saveBridge.postMessage({ type: 'image', dataUrl });
+      setShareToast('正在保存周报分析长图到 iPhone 相册...');
+      setTimeout(() => setShareToast(null), 2600);
+      return;
+    }
     const a = document.createElement('a');
     a.href = dataUrl;
-    a.download = `miaomiao-weekly-report-${new Date().toISOString().slice(0, 10)}.png`;
+    a.download = `miaomiao-weekly-report-${getLocalDateStr()}.png`;
     a.click();
     setShareToast('已生成本周训练·健康·饮食分析长图并下载 📸');
     setTimeout(() => setShareToast(null), 2600);
