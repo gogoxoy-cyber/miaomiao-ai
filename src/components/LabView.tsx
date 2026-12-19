@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BarChart3, CalendarDays, ChevronRight, FlaskConical, Moon, Plus, Sparkles } from 'lucide-react';
+import { BarChart3, CalendarDays, ChevronRight, FlaskConical, Moon, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { DailyLog, LabExperiment } from '../types';
 import { DualTrendChart, MiniSparkline } from './Charts';
 
@@ -7,7 +7,9 @@ interface LabViewProps {
   experiments: LabExperiment[];
   logs: DailyLog[];
   onAddLog: (log: Omit<DailyLog, 'id'>) => void;
+  onDeleteLog?: (id: string) => void;
   onAddExperiment: (title: string, subtitle: string) => void;
+  onDeleteExperiment?: (id: string) => void;
   onOpenReport: () => void;
   onOpenSleep: () => void;
 }
@@ -16,7 +18,9 @@ export const LabView: React.FC<LabViewProps> = ({
   experiments,
   logs,
   onAddLog,
+  onDeleteLog,
   onAddExperiment,
+  onDeleteExperiment,
   onOpenReport,
   onOpenSleep,
 }) => {
@@ -138,8 +142,8 @@ export const LabView: React.FC<LabViewProps> = ({
             <Plus className="w-3.5 h-3.5" /> 添加实验
           </button>
         </div>
-        <div className="grid grid-cols-3 gap-2.5">
-          {experiments.slice(0, 3).map((exp, idx) => {
+        <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1">
+          {experiments.map((exp, idx) => {
             const colors =
               exp.accent === 'pink'
                 ? { stroke: '#FF7E97', fill: 'rgba(255,126,151,0.16)', border: 'border-pink-200' }
@@ -151,10 +155,22 @@ export const LabView: React.FC<LabViewProps> = ({
                 ? logs.slice(-6).map((l) => l.sleepLatency)
                 : idx === 1
                 ? logs.slice(-6).map((l) => l.sleepQuality)
-                : [72, 76, 70, 81, 79, 85];
+                : logs.slice(-6).map((l) => Math.max(40, 100 - l.coffeeCups * 15));
             return (
-              <div key={exp.id} className={`soft-card p-2.5 border ${colors.border}`}>
-                <p className="text-xs font-bold text-[#3A2E33] truncate">{exp.title}</p>
+              <div key={exp.id} className={`soft-card p-2.5 border ${colors.border} min-w-[118px] flex-1 shrink-0 relative`}>
+                <div className="flex items-start justify-between gap-1">
+                  <p className="text-xs font-bold text-[#3A2E33] truncate">{exp.title}</p>
+                  {onDeleteExperiment && experiments.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteExperiment(exp.id)}
+                      className="text-[#C8B9BE] hover:text-rose-500 shrink-0"
+                      title="删除实验"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
                 <p className="text-[10px] text-[#9A8990] mb-1">
                   {exp.days}天 · {exp.status}
                 </p>
@@ -253,9 +269,21 @@ export const LabView: React.FC<LabViewProps> = ({
                   </p>
                   <p className="text-[11px] text-[#8E7F85]">{l.note || `心情：${l.mood}`}</p>
                 </div>
-                <div className="text-right">
-                  <span className="text-[#F45D7D] font-semibold">{l.sleepLatency}m 入睡</span>
-                  <p className="text-[10px] text-[#9A8990]">质量 {l.sleepQuality}分</p>
+                <div className="flex items-center gap-2">
+                  <div className="text-right">
+                    <span className="text-[#F45D7D] font-semibold">{l.sleepLatency}m 入睡</span>
+                    <p className="text-[10px] text-[#9A8990]">质量 {l.sleepQuality}分</p>
+                  </div>
+                  {onDeleteLog && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteLog(l.id)}
+                      className="text-[#C8B9BE] hover:text-rose-500 p-1"
+                      title="删除记录"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

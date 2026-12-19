@@ -11,6 +11,7 @@ import {
   EyeOff,
   LayoutGrid,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   X,
@@ -24,6 +25,7 @@ import {
   getLocalTimeStr,
   isNativeFileBundle,
   parseReceiptWithAi,
+  triggerHaptic,
 } from '../utils/standaloneAi';
 
 interface LedgerViewProps {
@@ -31,6 +33,7 @@ interface LedgerViewProps {
   monthlyBudget: number;
   aiConfig: AiConfig;
   onAddEntry: (entry: Omit<LedgerEntry, 'id'>) => void;
+  onUpdateEntry?: (id: string, patch: Omit<LedgerEntry, 'id'>) => void;
   onDeleteEntry: (id: string) => void;
   onClearAllEntries?: () => void;
   onUpdateBudget: (budget: number) => void;
@@ -81,6 +84,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   monthlyBudget,
   aiConfig,
   onAddEntry,
+  onUpdateEntry,
   onDeleteEntry,
   onClearAllEntries,
   onUpdateBudget,
@@ -89,7 +93,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const [selectedMonth, setSelectedMonth] = useState(getLocalMonthStr());
   const [hideAmount, setHideAmount] = useState(false);
   const [activeCatFilter, setActiveCatFilter] = useState<'all' | LedgerCategory>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [showAllRows, setShowAllRows] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<LedgerEntry | null>(null);
 
   const [drafts, setDrafts] = useState<PendingDraft[]>([]);
   const [parsingCount, setParsingCount] = useState(0);
@@ -254,26 +260,65 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     setDrafts((prev) => prev.filter((d) => !(Number(d.amount) > 0)));
   };
 
+  const openAddManual = (defaultType: 'expense' | 'income' = 'expense') => {
+    setEditingEntry(null);
+    setMType(defaultType);
+    setMAmount('');
+    setMCat(defaultType === 'income' ? '工资收入' : '餐饮美食');
+    setMNote('');
+    setMDate(getLocalDateStr());
+    setShowManualModal(true);
+  };
+
+  const openEditEntry = (item: LedgerEntry) => {
+    setEditingEntry(item);
+    setMType(item.type);
+    setMAmount(String(item.amount));
+    setMCat(item.category);
+    setMNote(item.note);
+    setMDate(item.date);
+    setShowManualModal(true);
+  };
+
   const submitManual = (e: React.FormEvent) => {
     e.preventDefault();
     const val = Number(mAmount);
     if (!Number.isFinite(val) || val <= 0) return;
     const now = new Date();
-    onAddEntry({
+    const payload = {
       type: mType,
       amount: Number(val.toFixed(2)),
       category: mType === 'income' && mCat === '餐饮美食' ? '工资收入' : mCat,
       note: mNote.trim() || mCat,
       date: mDate,
-      time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
-    });
+      time: editingEntry ? editingEntry.time : getLocalTimeStr(now),
+    };
+    if (editingEntry && onUpdateEntry) {
+      onUpdateEntry(editingEntry.id, payload);
+    } else {
+      onAddEntry(payload);
+    }
+    triggerHaptic('success');
+    setEditingEntry(null);
     setMAmount('');
     setMNote('');
     setShowManualModal(false);
   };
 
+  const expenseBreakdown = CATEGORIES.filter((c) => c.key !== '工资收入')
+    .map((c) => {
+      const sum = monthEntries
+        .filter((e) => e.type === 'expense' && e.category === c.key)
+        .reduce((s, e) => s + e.amount, 0);
+      return { ...c, sum, pct: totalExpense > 0 ? Math.round((sum / totalExpense) * 100) : 0 };
+    })
+    .filter((x) => x.sum > 0)
+    .sort((a, b) => b.sum - a.sum);
+
+  const q = searchQuery.trim().toLowerCase();
   const filteredEntries = [...monthEntries]
     .filter((e) => (activeCatFilter === 'all' ? true : e.category === activeCatFilter))
+    .filter((e) => (!q ? true : e.note.toLowerCase().includes(q) || e.category.toLowerCase().includes(q)))
     .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
 
   const displayedEntries = showAllRows ? filteredEntries : filteredEntries.slice(0, 5);
@@ -405,10 +450,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         {/* Prominent Primary Action Row (Always Visible Near Top!) */}
         <div className="grid grid-cols-2 gap-2.5">
           <button
-            onClick={() => {
-              setMType('expense');
-              setShowManualModal(true);
-            }}
+            onClick={() => openAddManual('expense')}
             className="py-3.5 px-4 rounded-2xl bg-[#24293E] text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-[0_4px_0_rgba(36,41,62,0.22)]"
           >
             <Plus className="w-4 h-4 text-[#FDE08D]" />
@@ -629,8 +671,62 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </div>
         )}
 
+        {/* Monthly Expense Category Breakdown */}
+        {expenseBreakdown.length > 0 && (
+          <div className="rounded-[22px] bg-white border-[1.5px] border-[#3A2E33]/75 p-4 space-y-2.5 shadow-[0_3px_0_rgba(58,46,51,0.06)]">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-extrabold text-[#2D2622]">📊 本月支出结构占比</h2>
+              <span className="text-[10px] text-[#8C837C]">点分类可筛选明细</span>
+            </div>
+            <div className="space-y-2">
+              {expenseBreakdown.slice(0, 4).map((b) => (
+                <button
+                  key={b.key}
+                  type="button"
+                  onClick={() => setActiveCatFilter(activeCatFilter === b.key ? 'all' : b.key)}
+                  className="w-full text-left space-y-1"
+                >
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-[#3A2E33]">
+                      {b.emoji} {b.key}
+                    </span>
+                    <span className="font-bold text-[#6E655E]">
+                      {hideAmount ? '****' : `¥${b.sum.toFixed(2)}`} ({b.pct}%)
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-[#F5F2EB] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#FF9B71] to-[#F45D7D]"
+                      style={{ width: `${Math.max(4, b.pct)}%` }}
+                    />
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Recent Records Card */}
         <div className="rounded-[22px] bg-white border-[1.5px] border-[#3A2E33]/75 p-4 space-y-2.5 shadow-[0_3px_0_rgba(58,46,51,0.06)]">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[#A0968E] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索账单备注或分类（如：咖啡、打车）..."
+              className="w-full rounded-xl bg-[#FAF9F5] border border-[#3A2E33]/15 pl-8 pr-7 py-1.5 text-xs text-[#2D2622] placeholder:text-[#A0968E] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#A0968E]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-[15px] font-extrabold text-[#2D2622]">
               {activeCatFilter === 'all' ? '账单明细' : `${activeCatFilter}明细`}
@@ -661,7 +757,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               const meta = getCatMeta(item.category);
               return (
                 <div key={item.id} className="py-2.5 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateEntry && openEditEntry(item)}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                  >
                     <span
                       className={`w-10 h-10 rounded-xl ${meta.boxBg} border-[1.5px] border-[#3A2E33]/65 flex items-center justify-center text-lg shrink-0`}
                     >
@@ -673,7 +773,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         {formatDateLabel(item.date)} {item.time} · {item.note}
                       </p>
                     </div>
-                  </div>
+                  </button>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <span
                       className={`text-[15px] font-extrabold ${
@@ -766,10 +866,15 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             className="w-full max-w-md bg-white rounded-3xl border-[1.5px] border-[#3A2E33]/80 p-5 space-y-3.5 shadow-xl"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-base text-[#2D2622]">记一笔</h3>
+              <h3 className="font-extrabold text-base text-[#2D2622]">
+                {editingEntry ? '修改账单记录' : '记一笔'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowManualModal(false)}
+                onClick={() => {
+                  setShowManualModal(false);
+                  setEditingEntry(null);
+                }}
                 className="text-xs text-[#7D756F]"
               >
                 取消
@@ -886,7 +991,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       {/* Floating Quick Add Button */}
       <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 pointer-events-none w-full max-w-md px-4 flex justify-end">
         <button
-          onClick={() => setShowManualModal(true)}
+          onClick={() => openAddManual('expense')}
           className="pointer-events-auto px-4 py-3 rounded-full bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-[0_8px_24px_rgba(244,93,125,0.45)]"
         >
           <Plus className="w-4 h-4" />

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Activity, CalendarDays, Camera, CheckSquare, MessageCircle, Moon, Phone, Salad, Sparkles, Utensils, Video, Wallet, Wifi } from 'lucide-react';
+import { Activity, CalendarDays, Camera, CheckSquare, Droplets, MessageCircle, Moon, Phone, Salad, Send, Sparkles, Utensils, Video, Wallet, Wifi } from 'lucide-react';
 import { AiConfig, DailyStepsRecord, LedgerEntry, MemoryItem, NutritionEntry, SleepRecord, TodoItem, UserProfile } from '../types';
 import { getLocalDateStr, getLocalMonthStr, triggerHaptic } from '../utils/standaloneAi';
 
@@ -12,6 +12,9 @@ interface HomeViewProps {
   sleepRecords: SleepRecord[];
   stepsRecords: DailyStepsRecord[];
   nutritionEntries: NutritionEntry[];
+  todayWaterCups?: number;
+  waterGoalCups?: number;
+  onQuickAddWater?: () => void;
   onSendMessage: (text: string) => void;
   onFeedRice: () => void;
   onOpenQuickChat: () => void;
@@ -45,6 +48,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   sleepRecords,
   stepsRecords,
   nutritionEntries,
+  todayWaterCups = 0,
+  waterGoalCups = 8,
+  onQuickAddWater,
   onSendMessage,
   onFeedRice,
   onOpenQuickChat,
@@ -60,8 +66,30 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onToggleTodo,
   onOpenAiSettings,
 }) => {
-  const [petSpeech, setPetSpeech] = useState('我会好好陪着你的，今天想记账、看睡眠，还是去跳支舞呀~');
+  const hourNow = new Date().getHours();
+  const timeGreeting =
+    hourNow < 6
+      ? '夜深了，早点休息让身体好好修复呀~'
+      : hourNow < 11
+      ? '早安！今天也要元气满满，记得吃早饭和喝温水~'
+      : hourNow < 14
+      ? '午安！午饭拍给我看，顺便放松一下肩颈吧~'
+      : hourNow < 18
+      ? '下午好！工作学习辛苦啦，喝杯水歇两分钟~'
+      : '晚上好！今天想记账、查睡眠，还是去跳支舞呀~';
+  const [petSpeech, setPetSpeech] = useState(timeGreeting);
   const [feedBounce, setFeedBounce] = useState(false);
+  const [quickInput, setQuickInput] = useState('');
+
+  const handleQuickInputSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickInput.trim()) return;
+    const msg = quickInput.trim();
+    setQuickInput('');
+    triggerHaptic('light');
+    onOpenQuickChat();
+    onSendMessage(msg);
+  };
 
   const handlePetTap = () => {
     triggerHaptic('light');
@@ -207,25 +235,41 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </button>
             </div>
 
-            {/* Nutrition Quick Banner */}
-            <button
-              onClick={onOpenNutrition}
-              className="w-full rounded-2xl bg-gradient-to-r from-[#FFF6EE] to-[#FFEFF4] border border-orange-100/90 px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-xs text-left active:scale-[0.99] transition"
-            >
-              <div>
+            {/* Nutrition + One-Tap Water Quick Banner */}
+            <div className="rounded-2xl bg-gradient-to-r from-[#FFF6EE] to-[#FFEFF4] border border-orange-100/90 px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-xs">
+              <button onClick={onOpenNutrition} className="flex-1 min-w-0 text-left">
                 <p className="text-[11px] text-[#B86327] font-semibold flex items-center gap-1">
-                  <Salad className="w-3.5 h-3.5 text-[#28A066]" /> 营养记录 · 拍餐食分析营养
+                  <Salad className="w-3.5 h-3.5 text-[#28A066]" /> 营养记录 · 喝水 {todayWaterCups}/{waterGoalCups} 杯
                 </p>
-                <p className="text-xs font-extrabold text-[#3A2E33] mt-0.5">
+                <p className="text-xs font-extrabold text-[#3A2E33] mt-0.5 truncate">
                   {todayMeals.length > 0
                     ? `今日 ${todayKcal} kcal · 蛋白 ${todayProtein}g · 已记 ${todayMeals.length} 餐`
                     : '把每天吃的拍给我，分析食材与营养 ›'}
                 </p>
+              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onQuickAddWater && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      onQuickAddWater();
+                    }}
+                    className="px-2.5 py-1.5 rounded-full bg-[#EAF7FF] border border-sky-200 text-[#0E74B8] text-[11px] font-bold flex items-center gap-0.5 active:scale-95 transition"
+                    title="快速喝水打卡 +1 杯"
+                  >
+                    <Droplets className="w-3 h-3" /> +1杯
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenNutrition}
+                  className="px-2.5 py-1.5 rounded-full bg-gradient-to-r from-[#FF8B5E] to-[#F45D7D] text-white text-[11px] font-bold active:scale-95 transition"
+                >
+                  📸 拍一餐
+                </button>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-gradient-to-r from-[#FF8B5E] to-[#F45D7D] text-white text-[11px] font-bold shrink-0">
-                📸 拍一餐
-              </span>
-            </button>
+            </div>
 
             <div className="grid grid-cols-2 gap-2">
               <div className="soft-card px-3 py-2 flex items-center justify-between gap-1.5">
@@ -289,6 +333,29 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         );
       })()}
+
+      {/* One-Line Flash Capture Bar (Direct AI Chat / Quick Ledger / Quick Todo) */}
+      <form
+        onSubmit={handleQuickInputSubmit}
+        className="flex items-center gap-2 bg-white/95 rounded-2xl border border-pink-100/90 px-3 py-1.5 shadow-xs"
+      >
+        <Sparkles className="w-4 h-4 text-[#F45D7D] shrink-0" />
+        <input
+          type="text"
+          value={quickInput}
+          onChange={(e) => setQuickInput(e.target.value)}
+          placeholder="一句话闪记或提问：如「午饭35元」「查今天天气」..."
+          className="flex-1 bg-transparent text-xs text-[#3A2E33] placeholder:text-[#B0A1A7] py-1 focus:outline-none"
+        />
+        <button
+          type="submit"
+          disabled={!quickInput.trim()}
+          className="w-7 h-7 rounded-xl bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white flex items-center justify-center shrink-0 disabled:opacity-35"
+          aria-label="快捷发送"
+        >
+          <Send className="w-3.5 h-3.5" />
+        </button>
+      </form>
 
       {/* Quick Prompt Chips (tap to ask AI via bottom mascot modal) */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">

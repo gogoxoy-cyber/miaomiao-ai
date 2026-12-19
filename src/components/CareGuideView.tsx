@@ -5,6 +5,7 @@ import {
   Bookmark,
   CheckCircle2,
   Clock,
+  MessageCircle,
   Plus,
   Sparkles,
   Timer,
@@ -16,9 +17,11 @@ import {
   CareStep,
   CareTutorial,
 } from '../data/careTutorials';
+import { triggerHaptic } from '../utils/standaloneAi';
 
 interface CareGuideViewProps {
   onAddTodoFromCare: (title: string) => void;
+  onAskAiFromCare?: (prompt: string) => void;
   onClose: () => void;
 }
 
@@ -44,9 +47,14 @@ const StepDiagramSvg: React.FC<{ type: CareStep['diagramType'] }> = ({ type }) =
   );
 };
 
-export const CareGuideView: React.FC<CareGuideViewProps> = ({ onAddTodoFromCare, onClose }) => {
+export const CareGuideView: React.FC<CareGuideViewProps> = ({
+  onAddTodoFromCare,
+  onAskAiFromCare,
+  onClose,
+}) => {
   const [domain, setDomain] = useState<CareDomain>('face');
   const [subCategory, setSubCategory] = useState<string>('全部');
+  const [showFavOnly, setShowFavOnly] = useState<boolean>(false);
   const [selectedTutorial, setSelectedTutorial] = useState<CareTutorial | null>(null);
   const [favorites, setFavorites] = useState<string[]>(() => {
     try {
@@ -58,6 +66,7 @@ export const CareGuideView: React.FC<CareGuideViewProps> = ({ onAddTodoFromCare,
   });
   const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
   const [timerSec, setTimerSec] = useState<number>(0);
+  const [timerDoneBanner, setTimerDoneBanner] = useState<boolean>(false);
 
   useEffect(() => {
     localStorage.setItem('mm_care_favs_v1', JSON.stringify(favorites));
@@ -66,12 +75,21 @@ export const CareGuideView: React.FC<CareGuideViewProps> = ({ onAddTodoFromCare,
   useEffect(() => {
     if (timerSec <= 0) return;
     const t = setInterval(() => {
-      setTimerSec((s) => (s <= 1 ? 0 : s - 1));
+      setTimerSec((s) => {
+        if (s <= 1) {
+          triggerHaptic('success');
+          setTimerDoneBanner(true);
+          return 0;
+        }
+        return s - 1;
+      });
     }, 1000);
     return () => clearInterval(t);
   }, [timerSec]);
 
-  const domainTutorials = CARE_TUTORIALS.filter((t) => t.domain === domain);
+  const domainTutorials = showFavOnly
+    ? CARE_TUTORIALS.filter((t) => favorites.includes(t.id))
+    : CARE_TUTORIALS.filter((t) => t.domain === domain);
   const subCategories = ['全部', ...Array.from(new Set(domainTutorials.map((t) => t.subCategory)))];
   const visibleTutorials =
     subCategory === '全部'
@@ -139,10 +157,22 @@ export const CareGuideView: React.FC<CareGuideViewProps> = ({ onAddTodoFromCare,
             {selectedTutorial.summary}
           </div>
 
-          {/* Quick Timer & Add Todo */}
+          {/* Quick Timer, AI Customizer & Add Todo */}
+          {timerDoneBanner && (
+            <div className="rounded-2xl bg-[#E7F8F0] border border-emerald-200 px-3.5 py-2 text-xs font-bold text-[#1E7A4D] flex items-center justify-between">
+              <span>🎉 护理倒计时完成啦！可以进入下一步咯~</span>
+              <button type="button" onClick={() => setTimerDoneBanner(false)} className="underline text-[11px]">
+                知道了
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2.5">
             <button
-              onClick={() => setTimerSec(timerSec > 0 ? 0 : 180)}
+              onClick={() => {
+                setTimerDoneBanner(false);
+                triggerHaptic('light');
+                setTimerSec(timerSec > 0 ? 0 : 180);
+              }}
               className={`py-2.5 px-3 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 border ${
                 timerSec > 0
                   ? 'bg-[#24293E] text-white border-[#24293E]'
@@ -161,6 +191,42 @@ export const CareGuideView: React.FC<CareGuideViewProps> = ({ onAddTodoFromCare,
               <Plus className="w-4 h-4" />
               加入今日待办
             </button>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {[
+                [60, '1分'],
+                [180, '3分'],
+                [300, '5分'],
+                [600, '10分'],
+              ].map(([sec, lbl]) => (
+                <button
+                  key={String(sec)}
+                  type="button"
+                  onClick={() => {
+                    setTimerDoneBanner(false);
+                    triggerHaptic('light');
+                    setTimerSec(Number(sec));
+                  }}
+                  className="px-2.5 py-1 rounded-full bg-white border border-purple-100 text-[10px] font-semibold text-[#7A5AF8]"
+                >
+                  ⏱️ {lbl}
+                </button>
+              ))}
+            </div>
+            {onAskAiFromCare && (
+              <button
+                type="button"
+                onClick={() =>
+                  onAskAiFromCare(
+                    `我想做「${selectedTutorial.title}」（${selectedTutorial.skinOrType}），请结合我的记忆给我定制更贴合的简化步骤和避坑建议`
+                  )
+                }
+                className="px-2.5 py-1 rounded-full bg-[#FFEAF0] text-[#F45D7D] text-[10px] font-bold inline-flex items-center gap-1 shrink-0"
+              >
+                <MessageCircle className="w-3 h-3" /> 问 AI 定制
+              </button>
+            )}
           </div>
 
           {/* Illustrated Step Cards */}
@@ -238,9 +304,20 @@ export const CareGuideView: React.FC<CareGuideViewProps> = ({ onAddTodoFromCare,
             <ArrowLeft className="w-4 h-4" />
             变美护理图文馆
           </button>
-          <span className="text-[11px] px-2.5 py-1 rounded-full bg-[#FFEAF0] text-[#F45D7D] font-semibold">
-            已收藏 {favorites.length} 篇
-          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setShowFavOnly((v) => !v);
+              setSubCategory('全部');
+            }}
+            className={`text-[11px] px-3 py-1.5 rounded-full font-semibold border transition ${
+              showFavOnly
+                ? 'bg-[#F45D7D] text-white border-[#F45D7D]'
+                : 'bg-[#FFEAF0] text-[#F45D7D] border-pink-200/70'
+            }`}
+          >
+            {showFavOnly ? `♥ 我的收藏 (${favorites.length})` : `已收藏 ${favorites.length} 篇`}
+          </button>
         </div>
 
         {/* 3 Major Domain Tabs: 面部 / 头发 / 身体 */}
@@ -252,11 +329,12 @@ export const CareGuideView: React.FC<CareGuideViewProps> = ({ onAddTodoFromCare,
               <button
                 key={d}
                 onClick={() => {
+                  setShowFavOnly(false);
                   setDomain(d);
                   setSubCategory('全部');
                 }}
                 className={`py-2.5 px-2 rounded-2xl text-xs font-bold border transition flex items-center justify-center gap-1 ${
-                  active
+                  active && !showFavOnly
                     ? 'bg-gradient-to-r from-[#FF8DA1] to-[#F45D7D] text-white border-transparent shadow-sm'
                     : 'bg-white text-[#55474D] border-pink-100'
                 }`}

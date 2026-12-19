@@ -21,7 +21,13 @@ import {
   NutritionEntry,
   NutritionGoals,
 } from '../types';
-import { compressImageFileToDataUrl, getLocalDateOffsetStr, parseMealPhotoWithAi } from '../utils/standaloneAi';
+import {
+  compressImageFileToDataUrl,
+  estimateMealTextWithAi,
+  getLocalDateOffsetStr,
+  parseMealPhotoWithAi,
+  triggerHaptic,
+} from '../utils/standaloneAi';
 
 interface NutritionViewProps {
   entries: NutritionEntry[];
@@ -101,6 +107,9 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   const [mFat, setMFat] = useState('');
   const [mFiber, setMFiber] = useState('');
   const [mNote, setMNote] = useState('');
+  const [estimatingText, setEstimatingText] = useState(false);
+  const [mAiTip, setMAiTip] = useState('');
+  const [mNutrients, setMNutrients] = useState<string[]>([]);
 
   // Goal edit states
   const [gCal, setGCal] = useState(String(goals.calories));
@@ -208,6 +217,28 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
     setPhotoDraft(null);
   };
 
+  const handleEstimateMealText = async () => {
+    if (!mName.trim() || estimatingText) return;
+    setEstimatingText(true);
+    try {
+      const est = await estimateMealTextWithAi(mName, aiConfig);
+      if (est) {
+        setMMealType(est.mealType);
+        setMName(est.foodName);
+        setMCal(String(est.calories));
+        setMProtein(String(est.protein));
+        setMCarbs(String(est.carbs));
+        setMFat(String(est.fat));
+        setMFiber(String(est.fiber));
+        setMNutrients(est.nutrients);
+        setMAiTip(est.aiTip);
+        triggerHaptic('success');
+      }
+    } finally {
+      setEstimatingText(false);
+    }
+  };
+
   const submitManual = (e: React.FormEvent) => {
     e.preventDefault();
     if (!mName.trim()) return;
@@ -217,13 +248,16 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
       time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
       mealType: mMealType,
       foodName: mName.trim(),
+      nutrients: mNutrients.length > 0 ? mNutrients : undefined,
       calories: Math.max(0, Math.round(Number(mCal) || 0)),
       protein: Math.max(0, Math.round(Number(mProtein) || 0)),
       carbs: Math.max(0, Math.round(Number(mCarbs) || 0)),
       fat: Math.max(0, Math.round(Number(mFat) || 0)),
       fiber: Math.max(0, Math.round(Number(mFiber) || 0)),
+      aiTip: mAiTip || undefined,
       note: mNote.trim() || undefined,
     });
+    triggerHaptic('success');
     setMName('');
     setMCal('');
     setMProtein('');
@@ -231,6 +265,8 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
     setMFat('');
     setMFiber('');
     setMNote('');
+    setMAiTip('');
+    setMNutrients([]);
     setShowManualModal(false);
   };
 
@@ -576,8 +612,11 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                 -
               </button>
               <button
-                onClick={() => onUpdateWater(selectedDate, waterCups + 1)}
-                className="px-2.5 h-7 rounded-full bg-[#0E8AD0] text-white font-bold text-[11px]"
+                onClick={() => {
+                  triggerHaptic('light');
+                  onUpdateWater(selectedDate, waterCups + 1);
+                }}
+                className="px-2.5 h-7 rounded-full bg-[#0E8AD0] text-white font-bold text-[11px] active:scale-95 transition"
               >
                 +1杯 💧
               </button>
@@ -742,14 +781,30 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
               ))}
             </div>
 
-            <input
-              type="text"
-              required
-              value={mName}
-              onChange={(e) => setMName(e.target.value)}
-              placeholder="食物名称（如：牛肉面 / 煎蛋吐司）"
-              className="w-full rounded-xl bg-[#FFF8F6] border border-pink-100 p-2.5 text-sm"
-            />
+            <div className="flex gap-2">
+              <input
+                type="text"
+                required
+                value={mName}
+                onChange={(e) => setMName(e.target.value)}
+                placeholder="输入吃了什么（如：番茄牛肉面加煎蛋）"
+                className="flex-1 rounded-xl bg-[#FFF8F6] border border-pink-100 p-2.5 text-sm"
+              />
+              <button
+                type="button"
+                onClick={handleEstimateMealText}
+                disabled={!mName.trim() || estimatingText}
+                className="px-3 rounded-xl bg-[#FFF0F5] border border-pink-200 text-[#F45D7D] text-xs font-bold shrink-0 flex items-center gap-1 disabled:opacity-45"
+              >
+                <Sparkles className={`w-3.5 h-3.5 ${estimatingText ? 'animate-spin' : ''}`} />
+                {estimatingText ? '估算中' : 'AI估算'}
+              </button>
+            </div>
+            {mAiTip && (
+              <p className="text-[11px] text-[#5A4B50] bg-[#F3FBF6] border border-emerald-100 rounded-xl px-2.5 py-1.5">
+                💡 {mAiTip}
+              </p>
+            )}
 
             <div className="grid grid-cols-2 gap-2 text-xs">
               <label className="space-y-1">

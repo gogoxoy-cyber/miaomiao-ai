@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { DailyLog } from '../types';
 
 export const MiniSparkline: React.FC<{
@@ -39,8 +39,22 @@ export const MiniSparkline: React.FC<{
 };
 
 export const DualTrendChart: React.FC<{ logs: DailyLog[] }> = ({ logs }) => {
-  const [selectedIdx, setSelectedIdx] = useState<number | null>(logs.length - 1);
   const data = logs.slice(-10);
+  const [selectedIdx, setSelectedIdx] = useState<number>(Math.max(0, data.length - 1));
+
+  useEffect(() => {
+    setSelectedIdx(Math.max(0, data.length - 1));
+  }, [data.length]);
+
+  if (data.length === 0) {
+    return (
+      <div className="py-8 text-center text-xs text-[#9A8990] bg-[#FFF8F9] rounded-2xl">
+        暂无实验记录，点上方「继续记录」开始生成趋势图~
+      </div>
+    );
+  }
+
+  const clampedIdx = Math.min(selectedIdx, data.length - 1);
   const w = 320;
   const h = 150;
   const padL = 26;
@@ -52,13 +66,13 @@ export const DualTrendChart: React.FC<{ logs: DailyLog[] }> = ({ logs }) => {
   const maxLatency = Math.max(80, ...data.map((d) => d.sleepLatency));
 
   const points = data.map((d, i) => {
-    const x = padL + (i / Math.max(1, data.length - 1)) * plotW;
+    const x = data.length === 1 ? padL + plotW / 2 : padL + (i / (data.length - 1)) * plotW;
     const y = padT + (1 - d.sleepLatency / maxLatency) * plotH;
     return { x, y, d, i };
   });
 
   const linePath = points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-  const active = selectedIdx !== null && data[selectedIdx] ? data[selectedIdx] : data[data.length - 1];
+  const active = data[clampedIdx] || data[data.length - 1];
 
   return (
     <div>
@@ -104,7 +118,7 @@ export const DualTrendChart: React.FC<{ logs: DailyLog[] }> = ({ logs }) => {
                 width={10}
                 height={barH}
                 rx={4}
-                fill={selectedIdx === i ? '#9F86F7' : '#D9CCFF'}
+                fill={clampedIdx === i ? '#9F86F7' : '#D9CCFF'}
               />
               {(i % 2 === 0 || i === points.length - 1) && (
                 <text x={x} y={h - 6} textAnchor="middle" fontSize="9" fill="#A6959B">
@@ -115,22 +129,24 @@ export const DualTrendChart: React.FC<{ logs: DailyLog[] }> = ({ logs }) => {
           );
         })}
 
-        <polyline
-          points={linePath}
-          fill="none"
-          stroke="#FF7E97"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
+        {points.length > 1 && (
+          <polyline
+            points={linePath}
+            fill="none"
+            stroke="#FF7E97"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
 
         {points.map(({ x, y, i, d }) => (
           <circle
             key={d.id}
             cx={x}
             cy={y}
-            r={selectedIdx === i ? 4.5 : 3}
-            fill={selectedIdx === i ? '#F45D7D' : '#FFFFFF'}
+            r={clampedIdx === i ? 4.5 : 3}
+            fill={clampedIdx === i ? '#F45D7D' : '#FFFFFF'}
             stroke="#FF7E97"
             strokeWidth="2"
             className="cursor-pointer"
