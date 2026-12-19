@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FlaskConical, Heart, Home, User } from 'lucide-react';
 import {
   BUILTIN_DEEPSEEK_KEY,
@@ -51,7 +51,14 @@ import { WeeklyReportView } from './components/WeeklyReportView';
 import { QuickChatModal } from './components/QuickChatModal';
 import { CallExecutedActions, CallTurnLog, VoiceVideoCallView } from './components/VoiceVideoCallView';
 import { ClickEffectsLayer } from './components/ClickEffectsLayer';
-import { sendChatSmart } from './utils/standaloneAi';
+import {
+  computeSleepScoreClient,
+  getLocalDateStr,
+  getLocalMonthStr,
+  getLocalTimeStr,
+  sendChatSmart,
+  triggerHaptic,
+} from './utils/standaloneAi';
 
 const DEFAULT_NUTRITION_GOALS: NutritionGoals = {
   calories: 1800,
@@ -63,11 +70,11 @@ const DEFAULT_NUTRITION_GOALS: NutritionGoals = {
 
 function makeWelcomeSession(petName = '贝和团'): ChatSession {
   const now = new Date();
-  const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const timeStr = getLocalTimeStr(now);
   return {
     id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
     title: '新聊天',
-    createdAt: now.toISOString().slice(0, 10),
+    createdAt: getLocalDateStr(now),
     updatedAt: timeStr,
     messages: [
       {
@@ -121,7 +128,7 @@ const THEME_BG: Record<ThemeKey, string> = {
 };
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('memory');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [showReport, setShowReport] = useState(false);
   const [showLedger, setShowLedger] = useState(false);
   const [showDance, setShowDance] = useState(false);
@@ -133,7 +140,11 @@ export function App() {
   const [callMode, setCallMode] = useState<null | 'voice' | 'video'>(null);
   const [showAiModal, setShowAiModal] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [streamingReply, setStreamingReply] = useState('');
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const streamingReplyRef = useRef<string>('');
 
   const [memories, setMemories] = usePersistedState<MemoryItem[]>('mm_memories_v1', INITIAL_MEMORIES);
   const [experiments, setExperiments] = usePersistedState<LabExperiment[]>('mm_experiments_v1', INITIAL_EXPERIMENTS);
@@ -166,7 +177,7 @@ export function App() {
             {
               id: 'chat-default',
               title: firstUser?.content?.slice(0, 14) || '默认聊天',
-              createdAt: new Date().toISOString().slice(0, 10),
+              createdAt: getLocalDateStr(),
               updatedAt: parsedLegacy[parsedLegacy.length - 1]?.timestamp || '刚刚',
               messages: parsedLegacy as ChatMessage[],
             },
@@ -180,7 +191,7 @@ export function App() {
       {
         id: 'chat-default',
         title: '默认聊天',
-        createdAt: new Date().toISOString().slice(0, 10),
+        createdAt: getLocalDateStr(),
         updatedAt: '刚刚',
         messages: INITIAL_CHAT,
       },
@@ -265,15 +276,112 @@ export function App() {
           return prev;
         });
       }
+      // Track real companion days since first launch
+      const todayStr = getLocalDateStr();
+      let firstOpen = localStorage.getItem('mm_first_open_date_v1');
+      if (!firstOpen) {
+        firstOpen = todayStr;
+        localStorage.setItem('mm_first_open_date_v1', firstOpen);
+      }
+      const startMs = new Date(`${firstOpen}T00:00:00`).getTime();
+      const nowMs = new Date(`${todayStr}T00:00:00`).getTime();
+      const realDays = Math.max(1, Math.floor((nowMs - startMs) / 86400000) + 1);
+      setProfile((prev) => (prev.joinedDays !== realDays ? { ...prev, joinedDays: realDays } : prev));
     } catch {
       // ignore storage errors
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Silent Apple Health auto-sync on iOS launch so Home dashboard shows live steps & sleep immediately
+  useEffect(() => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hkBridge = (window as any)?.webkit?.messageHandlers?.appleHealth;
+    if (!hkBridge) return;
+
+    const onHealthSync = (ev: Event) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const detail = (ev as CustomEvent).detail as any;
+      if (!detail || detail.error) return;
+      if (Array.isArray(detail.dailySteps) && detail.dailySteps.length > 0) {
+        const mappedSteps: DailyStepsRecord[] = detail.dailySteps.map((s: Record<string, unknown>) => ({
+          date: String(s.date || getLocalDateStr()),
+          steps: Number(s.steps) || 0,
+          distanceKm: Number(s.distanceKm) || 0,
+          activeKcal: Number(s.activeKcal) || 0,
+          source: 'apple-health',
+        }));
+        handleMergeSteps(mappedSteps);
+      }
+      if (Array.isArray(detail.sleepRecords) && detail.sleepRecords.length > 0) {
+        const mappedSleep: SleepRecord[] = detail.sleepRecords.map((item: Record<string, unknown>, idx: number) => {
+          const asleepMinutes = Math.max(0, Math.round(Number(item.asleepMinutes) || 0));
+          const deepMinutes = Math.max(0, Math.round(Number(item.deepMinutes) || 0));
+          const coreMinutes = Math.max(0, Math.round(Number(item.coreMinutes) || 0));
+          const remMinutes = Math.max(0, Math.round(Number(item.remMinutes) || 0));
+          const awakeMinutes = Math.max(0, Math.round(Number(item.awakeMinutes) || 0));
+          const rawInBed = Math.max(0, Math.round(Number(item.inBedMinutes) || 0));
+          const inBedMinutes = Math.max(asleepMinutes, rawInBed > 0 ? rawInBed : asleepMinutes + awakeMinutes);
+          const awake = Math.max(0, Math.round(Number(item.awakeCount) || 0));
+          const hasStageData =
+            typeof item.hasStageData === 'boolean'
+              ? item.hasStageData
+              : deepMinutes > 0 || coreMinutes > 0 || remMinutes > 0;
+          const { score, summary, scoreBreakdown } = computeSleepScoreClient({
+            inBedMinutes,
+            asleepMinutes,
+            deepMinutes,
+            coreMinutes,
+            remMinutes,
+            awakeMinutes,
+            awakeCount: awake,
+            hasStageData,
+          });
+          return {
+            id: `hk-${String(item.date || idx)}`,
+            date: String(item.date || getLocalDateStr()),
+            bedTime: String(item.bedTime || '23:30'),
+            wakeTime: String(item.wakeTime || '07:20'),
+            inBedMinutes,
+            asleepMinutes,
+            deepMinutes,
+            coreMinutes,
+            remMinutes,
+            awakeMinutes,
+            awakeCount: awake,
+            hasStageData,
+            sourceName: typeof item.sourceName === 'string' && item.sourceName.trim() ? item.sourceName.trim() : '苹果健康',
+            scoreBreakdown,
+            score,
+            source: 'apple-health',
+            summary,
+          };
+        });
+        setSleepRecords((prev) => {
+          const dates = new Set(mappedSleep.map((s) => s.date));
+          return [...mappedSleep, ...prev.filter((p) => !dates.has(p.date))].sort((a, b) => (a.date < b.date ? 1 : -1));
+        });
+      }
+    };
+
+    window.addEventListener('appleHealthData', onHealthSync);
+    const t = window.setTimeout(() => {
+      try {
+        hkBridge.postMessage('fetch');
+      } catch {
+        // ignore
+      }
+    }, 600);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener('appleHealthData', onHealthSync);
+    };
+  }, []);
+
   const pushToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2600);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   };
 
   const handleAddMemory = (category: MemoryCategory, content: string) => {
@@ -281,9 +389,10 @@ export function App() {
       id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       category,
       content,
-      createdAt: new Date().toISOString().slice(0, 10),
+      createdAt: getLocalDateStr(),
     };
     setMemories((prev) => [newItem, ...prev]);
+    triggerHaptic('light');
     pushToast('已保存到记忆中心 💕');
   };
 
@@ -325,10 +434,11 @@ export function App() {
         ...item,
         id: `td-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         done: false,
-        createdAt: new Date().toISOString().slice(0, 10),
+        createdAt: getLocalDateStr(),
       },
       ...prev,
     ]);
+    triggerHaptic('success');
     pushToast(`已添加待办：${item.title} ✅`);
   };
 
@@ -337,6 +447,7 @@ export function App() {
       prev.map((t) => {
         if (t.id !== id) return t;
         if (t.done !== done) {
+          triggerHaptic(done ? 'success' : 'light');
           pushToast(done ? `已选完成：「${t.title}」🎉` : `已设为未完成：「${t.title}」`);
         }
         return { ...t, done };
@@ -349,6 +460,7 @@ export function App() {
       prev.map((t) => {
         if (t.id !== id) return t;
         const nextDone = !t.done;
+        triggerHaptic(nextDone ? 'success' : 'light');
         if (nextDone) pushToast(`完成待办「${t.title}」🎉`);
         return { ...t, done: nextDone };
       })
@@ -426,9 +538,15 @@ export function App() {
   const currentChatSession =
     chatSessions.find((s) => s.id === activeChatId) || chatSessions[0];
 
+  const handleStopSending = () => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    triggerHaptic('light');
+  };
+
   const handleSendMessage = async (text: string, images?: string[]) => {
     const now = new Date();
-    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const timeStr = getLocalTimeStr(now);
     const targetSession = currentChatSession || makeWelcomeSession(profile.petName);
     const targetSessionId = targetSession.id;
 
@@ -453,6 +571,11 @@ export function App() {
           : s
       )
     );
+    chatAbortRef.current?.abort();
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+    streamingReplyRef.current = '';
+    setStreamingReply('');
     setIsSending(true);
 
     try {
@@ -463,7 +586,33 @@ export function App() {
         petName: profile.petName,
         userName: profile.name,
         webSearchEnabled,
+        signal: controller.signal,
+        onPartialText: (soFar) => {
+          streamingReplyRef.current = soFar;
+          setStreamingReply(soFar);
+        },
       });
+
+      if ((data as { aborted?: boolean }).aborted) {
+        const partial = streamingReplyRef.current.trim();
+        if (partial) {
+          setChatSessions((prev) =>
+            prev.map((s) =>
+              s.id === targetSessionId
+                ? {
+                    ...s,
+                    updatedAt: timeStr,
+                    messages: [
+                      ...s.messages,
+                      { id: `a-${Date.now()}`, role: 'assistant', content: `${partial}（已停止生成）`, timestamp: timeStr },
+                    ],
+                  }
+                : s
+            )
+          );
+        }
+        return;
+      }
 
       const extractedList: Array<{ category: MemoryCategory; content: string }> = Array.isArray(
         data.extractedMemories
@@ -482,7 +631,7 @@ export function App() {
                 ? item.category
                 : 'state') as MemoryCategory,
               content: item.content,
-              createdAt: new Date().toISOString().slice(0, 10),
+              createdAt: getLocalDateStr(),
             }));
           return [...fresh, ...prev];
         });
@@ -505,7 +654,7 @@ export function App() {
         ]);
       }
 
-      const fullDate = now.toISOString().slice(0, 10);
+      const fullDate = getLocalDateStr(now);
 
       const extractedLedger: Array<{
         type: 'expense' | 'income';
@@ -644,16 +793,19 @@ export function App() {
         )
       );
     } finally {
+      chatAbortRef.current = null;
+      streamingReplyRef.current = '';
+      setStreamingReply('');
       setIsSending(false);
     }
   };
 
   // Build live personal App context snapshot so Voice & Video Call truly knows your real data!
   const buildPersonalCallContext = () => {
-    const todayDate = new Date().toISOString().slice(0, 10);
-    const curMonth = todayDate.slice(0, 7);
+    const todayDate = getLocalDateStr();
+    const curMonth = getLocalMonthStr();
     const latestSleep = sleepRecords[0];
-    const todaySteps = stepsRecords[0]?.steps ?? 0;
+    const todaySteps = stepsRecords.find((s) => s.date === todayDate)?.steps ?? stepsRecords[0]?.steps ?? 0;
     const todayMeals = nutritionEntries.filter((n) => n.date === todayDate);
     const todayKcal = todayMeals.reduce((s, n) => s + n.calories, 0);
     const todayProtein = todayMeals.reduce((s, n) => s + n.protein, 0);
@@ -680,8 +832,8 @@ export function App() {
 
   const handleCallActions = (actions: CallExecutedActions) => {
     const now = new Date();
-    const fullDate = now.toISOString().slice(0, 10);
-    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const fullDate = getLocalDateStr(now);
+    const timeStr = getLocalTimeStr(now);
 
     if (actions.todos && actions.todos.length > 0) {
       setTodos((prev) => [
@@ -757,11 +909,11 @@ export function App() {
   const handleSaveCallTranscript = (turns: CallTurnLog[], wasVideo: boolean) => {
     if (turns.length === 0) return;
     const now = new Date();
-    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const timeStr = getLocalTimeStr(now);
     const newSession: ChatSession = {
       id: `call-${Date.now()}`,
       title: `${wasVideo ? '📹 视频通话' : '📞 语音通话'} · ${timeStr}`,
-      createdAt: now.toISOString().slice(0, 10),
+      createdAt: getLocalDateStr(now),
       updatedAt: timeStr,
       messages: turns.map((t, idx) => ({
         id: `cm-${Date.now()}-${idx}`,
@@ -780,9 +932,12 @@ export function App() {
     <div className={`min-h-dvh bg-gradient-to-b ${THEME_BG[profile.theme]} flex justify-center`}>
       <ClickEffectsLayer enabled={clickFxEnabled} />
       <div className="w-full max-w-md min-h-dvh relative flex flex-col px-4 pt-safe">
-        {/* Toast */}
+        {/* Toast (safe-area aware & above Voice/Video call overlay!) */}
         {toast && (
-          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] bg-[#3A2E33]/90 text-white text-xs px-4 py-2 rounded-full shadow-lg whitespace-nowrap">
+          <div
+            style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
+            className="fixed left-1/2 -translate-x-1/2 z-[95] bg-[#3A2E33]/92 backdrop-blur-md text-white text-xs px-4 py-2 rounded-full shadow-lg whitespace-nowrap animate-pop-in"
+          >
             {toast}
           </div>
         )}
@@ -801,6 +956,7 @@ export function App() {
               nutritionEntries={nutritionEntries}
               onSendMessage={handleSendMessage}
               onFeedRice={() => {
+                triggerHaptic('success');
                 setProfile((p) => ({ ...p, riceBowls: p.riceBowls + 1 }));
                 pushToast('投喂成功！白饭 +1 碗 🍚');
               }}
@@ -1050,6 +1206,8 @@ export function App() {
             petName={profile.petName}
             aiConfig={aiConfig}
             isSending={isSending}
+            streamingReply={streamingReply}
+            onStopSending={handleStopSending}
             webSearchEnabled={webSearchEnabled}
             onToggleWebSearch={() => {
               setWebSearchEnabled((v) => {
